@@ -77,11 +77,14 @@ def test_kg_queries_are_all_parameterized() -> None:
 
 
 def test_kg_query_types_whitelist_is_finite_and_known() -> None:
-    """The QUERIES whitelist must contain exactly the 3 tools defined in §4.3.4."""
+    """The QUERIES whitelist must contain exactly the 3 tools defined in §4.3.4
+    plus the 2 entity-resolution queries (review 2026-11-12, item 2)."""
     expected = {
         "traverse_supply_network",
         "find_affected_products",
         "get_supplier_alternatives",
+        "resolve_entity",
+        "resolve_entity_fallback",
     }
     assert (
         set(QUERIES.keys()) == expected

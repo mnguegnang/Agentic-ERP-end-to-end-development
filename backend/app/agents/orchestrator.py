@@ -10,25 +10,38 @@ Intent routing (§4.2):
     mcnf_solve | meio_optimize   → solver_dispatch (directly)
     bullwhip_analyze | jsp_schedule | vrp_route | robust_allocate → solver_dispatch
     disruption_resource | multi_step | kg_query | unknown → kg_agent
+    out_of_scope_or_help | unclear → help (deterministic, no LLM) → END
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
 
 import redis.asyncio as aioredis
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
 from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, StateGraph
 from langgraph.types import Command, interrupt
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
+from app.agents.answer_checks import solver_context, ungrounded_numbers
 from app.agents.contract_agent import contract_agent_node
 from app.agents.graph_state import AgentState
+from app.agents.help_text import (
+    clarify_reply,
+    classifier_outage_reply,
+    help_reply,
+    render_solver_result,
+    synthesis_outage_reply,
+)
 from app.agents.kg_agent import kg_agent_node
 from app.agents.llm_fallback import with_quota_fallback
 from app.api.schemas import (
@@ -43,6 +56,7 @@ from app.api.schemas import (
     WsResponse,
 )
 from app.config import get_settings
+from app.mlflow_tracking import record_synthesis_context
 from app.solvers.bullwhip import analyze_bullwhip
 from app.solvers.disruption import solve_disruption
 from app.solvers.jsp import solve_jsp
@@ -64,7 +78,11 @@ _HITL_TTL_SECONDS = 86_400  # pending decisions expire after 24 h
 def _get_redis() -> aioredis.Redis:  # type: ignore[type-arg]
     global _REDIS
     if _REDIS is None:
-        _REDIS = aioredis.from_url(get_settings().redis_url, decode_responses=True)
+        _REDIS = aioredis.from_url(
+            get_settings().redis_url,
+            decode_responses=True,
+            **get_settings().redis_client_kwargs,
+        )
     return _REDIS
 
 
@@ -82,9 +100,10 @@ _SOLVER_DIRECT_INTENTS = frozenset(
 
 _INTENT_SYSTEM = """\
 You are an intent classifier for a supply-chain ERP copilot.
-Classify the user query into exactly ONE of these 10 bounded-context intents:
+Classify the user query into exactly ONE of these 11 intents:
   mcnf_solve, jsp_schedule, vrp_route, robust_allocate, meio_optimize,
-  bullwhip_analyze, disruption_resource, kg_query, contract_query, multi_step.
+  bullwhip_analyze, disruption_resource, kg_query, contract_query, multi_step,
+  out_of_scope_or_help.
 
 Definitions:
   mcnf_solve         — minimum cost network flow / routing / capacity problem
@@ -97,15 +116,25 @@ Definitions:
   kg_query           — pure knowledge-graph query (supplier, component, product graph)
   contract_query     — contract / procurement document search
   multi_step         — requires multiple of the above in sequence
+  out_of_scope_or_help — a question about this assistant itself (what it can
+                       do, how to use it, example questions), a greeting, or a
+                       request unrelated to supply chain and ERP data
 
 Set intent_confidence to 0.0–1.0. Set ddd_context to one of:
-  "visibility" | "inventory" | "compliance" | "sourcing" | "logistics"."""
+  "visibility" | "inventory" | "compliance" | "sourcing" | "logistics"
+(use "visibility" for out_of_scope_or_help)."""
 
 _SYNTH_SYSTEM = """\
 You are a senior supply-chain analyst composing a clear, actionable response.
 Combine the knowledge-graph findings, solver results, and contract excerpts
 provided in the user message into one coherent, well-structured answer.
 Be concise but complete. Cite specific numbers from solver outputs where relevant.
+
+Numbers — follow these EXACTLY:
+- Every number you write must appear in the context, copied as written
+  (rounding to fewer decimals is fine).
+- Do not compute new totals, differences, averages or percentages, and do not
+  add figures from general knowledge.
 
 Approval rules — follow these EXACTLY:
 - Mention human approval ONLY if the context contains a line starting with
@@ -125,6 +154,7 @@ def _make_llm(max_tokens: int = 1024) -> ChatOpenAI:
         api_key=s.github_token,  # type: ignore[arg-type]
         temperature=0.0,
         max_tokens=max_tokens,  # type: ignore[call-arg]
+        **s.llm_request_kwargs,
     )
 
 
@@ -161,7 +191,7 @@ async def llm_classify_intent(query: str) -> IntentClassification:
 
     llm = _make_llm(max_tokens=512)
     structured = with_quota_fallback(
-        llm.with_structured_output(IntentClassification),
+        llm.with_structured_output(IntentClassification, **_structured_output_kwargs()),
         max_tokens=512,
         structured_schema=IntentClassification,
     )
@@ -203,6 +233,7 @@ async def classify_intent(state: AgentState) -> AgentState:
             "intent": intent,
             "intent_confidence": confidence,
             "ddd_context": ddd,
+            "classifier_degraded": True,
         }
 
 
@@ -266,8 +297,26 @@ def route_by_intent(state: AgentState) -> str:
         return "contract_query"
     if intent in _SOLVER_DIRECT_INTENTS:
         return "or_solve"
-    # kg_query, disruption_resource, multi_step, unclear, unknown → kg_agent
+    if intent in ("unclear", "out_of_scope_or_help"):
+        # Answered deterministically: running the KG or a solver on a question
+        # nobody understood only produces a confident-looking non-answer.
+        return "help"
+    # kg_query, disruption_resource, multi_step, unknown → kg_agent
     return "kg_query"
+
+
+async def clarify_or_help_node(state: AgentState) -> AgentState:
+    """Answer meta, off-topic and unclear queries without calling any LLM."""
+    if state.get("intent") == "out_of_scope_or_help":
+        return {**state, "final_response": help_reply(), "error": None}
+    if state.get("classifier_degraded"):
+        return {
+            **state,
+            "final_response": classifier_outage_reply(),
+            "error": "intent_classifier_unavailable",
+        }
+    confidence = float(state.get("intent_confidence") or 0.0)
+    return {**state, "final_response": clarify_reply(confidence)}
 
 
 # ---------------------------------------------------------------------------
@@ -275,29 +324,21 @@ def route_by_intent(state: AgentState) -> str:
 # ---------------------------------------------------------------------------
 
 
-async def _extract_mcnf_params(query: str) -> SolveMcnfInput | None:
-    """Use structured LLM output to extract MCNF solver parameters from the query."""
-    try:
-        llm = _make_llm(max_tokens=512)
-        structured = with_quota_fallback(
-            llm.with_structured_output(SolveMcnfInput),
-            max_tokens=512,
-            structured_schema=SolveMcnfInput,
-        )
-        result: SolveMcnfInput = await structured.ainvoke(  # type: ignore[assignment]
-            [
-                SystemMessage(
-                    "Extract minimum-cost-network-flow parameters from the supply-chain "
-                    "query.  Return arcs with (source, target, capacity, cost), a list of "
-                    "commodities (origin, destination, demand), and node names."
-                ),
-                HumanMessage(f"Query: {query}"),
-            ]
-        )
-        return result
-    except Exception as exc:
-        logger.warning("MCNF param extraction failed: %s — trying regex fallback", exc)
-        return _regex_extract_mcnf_params(query)
+_MCNF_INSTRUCTIONS = (
+    "Extract minimum-cost-network-flow parameters from the supply-chain "
+    "query.  Return arcs with (source, target, capacity, cost), a list of "
+    "commodities (origin, destination, demand), and node names."
+)
+
+
+async def _extract_mcnf_params(query: str) -> Extraction:
+    """LLM extraction with repair; the regex parser is the last resort."""
+    extraction = await _extract_solver_params(query, SolveMcnfInput, _MCNF_INSTRUCTIONS)
+    if extraction.value is not None:
+        return extraction
+    logger.warning("MCNF param extraction failed (%s) — trying regex fallback", extraction.problem)
+    regex = _regex_extract_mcnf_params(query)
+    return Extraction(regex) if regex is not None else extraction
 
 
 def _regex_extract_mcnf_params(query: str) -> SolveMcnfInput | None:
@@ -367,8 +408,9 @@ def _regex_extract_mcnf_params(query: str) -> SolveMcnfInput | None:
 
 # ---------------------------------------------------------------------------
 # Generic structured parameter extraction — one schema per solver intent.
-# Mirrors _extract_mcnf_params; on LLM failure returns None and the dispatch
-# falls back to empty defaults (solvers handle empty inputs gracefully).
+# Invalid output is fed back to the model once (bounded repair). If it is still
+# invalid the dispatch asks the user for the missing values: running a solver
+# on empty defaults returns a trivial OPTIMAL result that reads like an answer.
 # ---------------------------------------------------------------------------
 
 _PARAM_EXTRACT_INSTRUCTIONS: dict[str, str] = {
@@ -406,29 +448,135 @@ _PARAM_EXTRACT_INSTRUCTIONS: dict[str, str] = {
 }
 
 
+# First attempt plus one repair: a stopping condition on the retry loop.
+_MAX_EXTRACTION_ATTEMPTS = 2
+
+# What a user must state for each solver, used in clarification questions.
+_REQUIRED_PARAMS: dict[str, str] = {
+    "mcnf_solve": "the nodes, each arc with its capacity and unit cost, and each "
+    "source-to-sink demand",
+    "jsp_schedule": "each job as an ordered list of (machine, duration) operations",
+    "vrp_route": "the depot and each stop's coordinates and demand, the vehicle "
+    "capacity, and the number of vehicles",
+    "robust_allocate": "each supplier's mean unit cost, cost uncertainty and capacity, "
+    "and the total demand",
+    "meio_optimize": "each stage's holding cost, demand standard deviation, lead time "
+    "and upstream stages",
+    "bullwhip_analyze": "at least 3 time-ordered demand observations",
+}
+
+
+@dataclass
+class Extraction:
+    """Outcome of structured parameter extraction."""
+
+    value: BaseModel | None
+    problem: str | None = None
+    llm_unavailable: bool = False
+
+
+def _as_extraction(result: object) -> Extraction:
+    """Accept a bare model or None as well (older call sites and test doubles)."""
+    if isinstance(result, Extraction):
+        return result
+    if isinstance(result, BaseModel):
+        return Extraction(result)
+    return Extraction(None, "no parameters could be extracted")
+
+
+def _structured_output_kwargs() -> dict:
+    """``method="json_schema", strict=True`` when enabled in config.yaml."""
+    method = getattr(get_settings(), "llm_structured_output_method", "function_calling")
+    return {"method": "json_schema", "strict": True} if method == "json_schema" else {}
+
+
+def _describe(exc: ValidationError) -> str:
+    return "; ".join(
+        f"{'.'.join(str(x) for x in e['loc']) or 'input'}: {e['msg']}" for e in exc.errors()[:5]
+    )
+
+
 async def _extract_solver_params(
     query: str,
     schema: type[BaseModel],
     instructions: str,
-) -> BaseModel | None:
-    """Structured-output extraction of solver parameters; None on failure."""
+) -> Extraction:
+    """Structured extraction with a bounded repair retry (P4).
+
+    Validation failures (schema or business rules) and an empty reply are fed
+    back to the model once. An LLM error (outage, quota) is not retried here:
+    ``with_quota_fallback`` already covers 429s.
+    """
     try:
         llm = _make_llm(max_tokens=1024)
         structured = with_quota_fallback(
-            llm.with_structured_output(schema),
+            llm.with_structured_output(schema, **_structured_output_kwargs()),
             max_tokens=1024,
             structured_schema=schema,
         )
-        result: BaseModel = await structured.ainvoke(  # type: ignore[assignment]
-            [
-                SystemMessage(instructions),
-                HumanMessage(f"Query: {query}"),
-            ]
+    except Exception as exc:  # misconfigured client: same outcome as an outage
+        logger.warning("could not build the extraction LLM for %s: %s", schema.__name__, exc)
+        return Extraction(None, type(exc).__name__, llm_unavailable=True)
+    messages: list = [SystemMessage(instructions), HumanMessage(f"Query: {query}")]
+    problem = "no parameters could be extracted"
+    for attempt in range(1, _MAX_EXTRACTION_ATTEMPTS + 1):
+        try:
+            result = await structured.ainvoke(messages)
+        except ValidationError as exc:
+            problem = _describe(exc)
+        except Exception as exc:
+            logger.warning("param extraction failed for %s: %s", schema.__name__, exc)
+            return Extraction(None, type(exc).__name__, llm_unavailable=True)
+        else:
+            if isinstance(result, schema):
+                return Extraction(result)
+            problem = "the model returned no parameters"
+        logger.info(
+            "param extraction attempt %d for %s invalid: %s", attempt, schema.__name__, problem
         )
-        return result
-    except Exception as exc:
-        logger.warning("param extraction failed for %s: %s", schema.__name__, exc)
-        return None
+        messages = [
+            *messages,
+            HumanMessage(
+                f"Your previous extraction was invalid: {problem}. Extract the parameters "
+                "again and fix these problems. Use only values stated in the query."
+            ),
+        ]
+    return Extraction(None, problem)
+
+
+def _clarification(intent: str, extraction: Extraction) -> dict:
+    """Solver-output record asking the user for the values that are missing."""
+    noun = intent.split("_")[0].upper()
+    if extraction.llm_unavailable:
+        text = (
+            f"I could not read the {noun} parameters from your question because the "
+            "language model is unavailable right now (rate limit or provider outage). "
+            "Please try again in a few minutes."
+        )
+    else:
+        text = (
+            f"I could not extract a complete, valid set of {noun} parameters from your "
+            f"question ({extraction.problem}). Please restate it with "
+            f"{_REQUIRED_PARAMS.get(intent, 'all the values the problem needs')}."
+        )
+    return {
+        "status": "needs_clarification",
+        "intent": intent,
+        "problem": extraction.problem,
+        "clarification": text,
+    }
+
+
+async def _run_solver(fn: Callable[..., dict], /, **kwargs: Any) -> dict:
+    """Run a synchronous OR solver in a worker thread.
+
+    Python's asyncio guide ("Running Blocking Code"): blocking CPU-bound code
+    must not be called directly on the loop; a 30 s CP-SAT solve would freeze
+    every WebSocket served by this process. OR-Tools CP-SAT releases the GIL
+    while solving (``gil_scoped_release`` in cp_model_helper.cc), so the loop
+    keeps running. Pure-Python stretches still share the GIL.
+    """
+    return await asyncio.to_thread(fn, **kwargs)
 
 
 async def solver_dispatch_node(
@@ -437,9 +585,11 @@ async def solver_dispatch_node(
 ) -> AgentState:
     """Dispatch intent to the correct solver (Blueprint §4.6).
 
-    Solver parameters are extracted from the query via structured LLM output;
-    if extraction fails the solver is called with empty defaults, which every
-    solver answers with a trivial OPTIMAL result.
+    Solver parameters are extracted from the query via structured LLM output
+    with one repair retry. If extraction still fails, no solver runs: the user
+    is asked for the missing values (``status: needs_clarification``).
+    ``disruption_resource`` is the exception — it also covers assessments that
+    need no solver, so it falls back to the knowledge-graph answer.
 
     When the result crosses the HiTL cost threshold the pending decision is
     stored in Redis under ``decision_id`` — which equals the LangGraph
@@ -455,80 +605,99 @@ async def solver_dispatch_node(
 
     try:
         if intent == "mcnf_solve":
-            params = await _extract_mcnf_params(query)
-            if params:
-                arcs_raw = [a.model_dump(by_alias=True) for a in params.arcs]
-                commodities_raw = [c.model_dump() for c in params.commodities]
-                solver_out = solve_mcnf(
-                    nodes=params.nodes,
-                    arcs=arcs_raw,
-                    commodities=commodities_raw,
+            ex = _as_extraction(await _extract_mcnf_params(query))
+            if isinstance(ex.value, SolveMcnfInput):
+                solver_out = await _run_solver(
+                    solve_mcnf,
+                    nodes=ex.value.nodes,
+                    arcs=[a.model_dump(by_alias=True) for a in ex.value.arcs],
+                    commodities=[c.model_dump() for c in ex.value.commodities],
                 )
             else:
-                solver_out = {"status": "param_extraction_failed"}
+                solver_out = _clarification(intent, ex)
 
         elif intent == "jsp_schedule":
-            p = await _extract_solver_params(query, SolveJspInput, _instructions(intent))
-            jobs = [j.model_dump() for j in p.jobs] if isinstance(p, SolveJspInput) else []
-            solver_out = solve_jsp(jobs=jobs)
+            ex = _as_extraction(
+                await _extract_solver_params(query, SolveJspInput, _instructions(intent))
+            )
+            if isinstance(ex.value, SolveJspInput):
+                solver_out = await _run_solver(
+                    solve_jsp, jobs=[j.model_dump() for j in ex.value.jobs]
+                )
+            else:
+                solver_out = _clarification(intent, ex)
 
         elif intent == "vrp_route":
-            p = await _extract_solver_params(query, SolveVrpInput, _instructions(intent))
-            if isinstance(p, SolveVrpInput):
-                solver_out = solve_vrp(
-                    depot=p.depot,
-                    locations=[loc.model_dump() for loc in p.locations],
-                    vehicle_capacity=p.vehicle_capacity,
-                    num_vehicles=p.num_vehicles,
+            ex = _as_extraction(
+                await _extract_solver_params(query, SolveVrpInput, _instructions(intent))
+            )
+            if isinstance(ex.value, SolveVrpInput):
+                solver_out = await _run_solver(
+                    solve_vrp,
+                    depot=ex.value.depot,
+                    locations=[loc.model_dump() for loc in ex.value.locations],
+                    vehicle_capacity=ex.value.vehicle_capacity,
+                    num_vehicles=ex.value.num_vehicles,
                 )
             else:
-                solver_out = solve_vrp(depot=0, locations=[], vehicle_capacity=1000, num_vehicles=1)
+                solver_out = _clarification(intent, ex)
 
         elif intent == "robust_allocate":
-            p = await _extract_solver_params(query, SolveRobustInput, _instructions(intent))
-            if isinstance(p, SolveRobustInput):
-                solver_out = solve_robust_minmax(
-                    suppliers=[s.model_dump() for s in p.suppliers],
-                    demand=p.demand,
-                    omega=p.omega,
+            ex = _as_extraction(
+                await _extract_solver_params(query, SolveRobustInput, _instructions(intent))
+            )
+            if isinstance(ex.value, SolveRobustInput):
+                solver_out = await _run_solver(
+                    solve_robust_minmax,
+                    suppliers=[s.model_dump() for s in ex.value.suppliers],
+                    demand=ex.value.demand,
+                    omega=ex.value.omega,
                 )
             else:
-                solver_out = solve_robust_minmax(suppliers=[], demand=0.0, omega=1.0)
+                solver_out = _clarification(intent, ex)
 
         elif intent == "meio_optimize":
-            p = await _extract_solver_params(query, SolveMeioInput, _instructions(intent))
-            if isinstance(p, SolveMeioInput):
-                solver_out = solve_meio_gsm(
-                    stages=[st.model_dump() for st in p.stages],
-                    service_level=p.service_level,
+            ex = _as_extraction(
+                await _extract_solver_params(query, SolveMeioInput, _instructions(intent))
+            )
+            if isinstance(ex.value, SolveMeioInput):
+                solver_out = await _run_solver(
+                    solve_meio_gsm,
+                    stages=[st.model_dump() for st in ex.value.stages],
+                    service_level=ex.value.service_level,
                 )
             else:
-                solver_out = solve_meio_gsm(stages=[], service_level=0.95)
+                solver_out = _clarification(intent, ex)
 
         elif intent == "bullwhip_analyze":
-            p = await _extract_solver_params(query, AnalyzeBullwhipInput, _instructions(intent))
-            if isinstance(p, AnalyzeBullwhipInput):
-                solver_out = analyze_bullwhip(
-                    demand_series=p.demand_series,
-                    lead_time=p.lead_time,
-                    forecast_window=p.forecast_window,
-                    num_echelons=p.num_echelons,
+            ex = _as_extraction(
+                await _extract_solver_params(query, AnalyzeBullwhipInput, _instructions(intent))
+            )
+            if isinstance(ex.value, AnalyzeBullwhipInput):
+                solver_out = await _run_solver(
+                    analyze_bullwhip,
+                    demand_series=ex.value.demand_series,
+                    lead_time=ex.value.lead_time,
+                    forecast_window=ex.value.forecast_window,
+                    num_echelons=ex.value.num_echelons,
                 )
             else:
-                solver_out = analyze_bullwhip(
-                    demand_series=[], lead_time=1, forecast_window=4, num_echelons=2
-                )
+                solver_out = _clarification(intent, ex)
 
         elif intent == "disruption_resource":
-            p = await _extract_solver_params(query, SolveDisruptionInput, _instructions(intent))
-            if isinstance(p, SolveDisruptionInput):
-                solver_out = solve_disruption(
-                    affected_components=p.affected_components,
-                    alt_suppliers=[s.model_dump() for s in p.alt_suppliers],
-                    demands=[d.model_dump() for d in p.demands],
+            ex = _as_extraction(
+                await _extract_solver_params(query, SolveDisruptionInput, _instructions(intent))
+            )
+            if isinstance(ex.value, SolveDisruptionInput):
+                solver_out = await _run_solver(
+                    solve_disruption,
+                    affected_components=ex.value.affected_components,
+                    alt_suppliers=[s.model_dump() for s in ex.value.alt_suppliers],
+                    demands=[d.model_dump() for d in ex.value.demands],
                 )
             else:
-                solver_out = solve_disruption(affected_components=[], alt_suppliers=[], demands=[])
+                # Assessment without solver parameters: answer from the KG.
+                solver_out = {"status": "no_solver_needed", "intent": intent}
 
         else:
             # Fallback: kg_agent already populated kg_subgraph; nothing to dispatch
@@ -572,11 +741,14 @@ async def solver_dispatch_node(
         except Exception as redis_exc:
             logger.warning("Redis store failed for decision_id=%s: %s", decision_id, redis_exc)
 
+    needs_clarification = solver_out.get("status") == "needs_clarification"
     return {
         **state,
         "solver_output": solver_out,
         "human_approval_required": needs_approval,
         "decision_id": decision_id,
+        # A clarification depends on a transient extraction: never cache it.
+        "error": "param_extraction_failed" if needs_clarification else state.get("error"),
     }
 
 
@@ -629,6 +801,15 @@ async def synthesize_response(state: AgentState) -> AgentState:
     messages = state.get("messages") or []
     query: str = _msg_content(messages[-1]) if messages else ""
 
+    solver_out = state.get("solver_output")
+    if solver_out and solver_out.get("status") == "needs_clarification":
+        return {
+            **state,
+            "final_response": solver_out["clarification"],
+            "error": state.get("error") or "param_extraction_failed",
+            "answer_check": None,
+        }
+
     context_parts: list[str] = [f"Original query: {query}"]
 
     kg_sub = state.get("kg_subgraph")
@@ -640,7 +821,7 @@ async def synthesize_response(state: AgentState) -> AgentState:
 
     solver_out = state.get("solver_output")
     if solver_out:
-        context_parts.append(f"Solver result: {json.dumps(solver_out, default=str)[:800]}")
+        context_parts.append(f"Solver result: {solver_context(solver_out)}")
 
     rag_docs = state.get("rag_documents")
     rag_eval = state.get("rag_evaluation")
@@ -663,21 +844,23 @@ async def synthesize_response(state: AgentState) -> AgentState:
             )
         else:
             context_parts.append(
-                "NOTE: This action requires human approval due to high cost impact."
+                "NOTE: This action requires human approval because its total cost "
+                f"exceeds the {_threshold_text()} approval threshold."
             )
 
     context = "\n\n".join(context_parts)
+    record_synthesis_context(query, [(_context_source(p), p) for p in context_parts])
 
     degraded: str | None = None
+    answer_check: dict | None = None
     try:
         llm = with_quota_fallback(_make_llm(max_tokens=1024), max_tokens=1024)
-        response = await llm.ainvoke(
-            [
-                SystemMessage(_SYNTH_SYSTEM),
-                HumanMessage(context),
-            ]
-        )
+        prompt = [SystemMessage(_SYNTH_SYSTEM), HumanMessage(context)]
+        response = await llm.ainvoke(prompt)
         final_response: str = response.content  # type: ignore[assignment]
+        final_response, answer_check, degraded = await _ground_numbers(
+            llm, prompt, final_response, context, state
+        )
     except Exception as exc:
         logger.warning("synthesize_response LLM failed: %s", exc)
         # Mark the state so this degraded template answer is never cached —
@@ -705,9 +888,116 @@ async def synthesize_response(state: AgentState) -> AgentState:
                     f"before execution.\n\nSolver status: {status}"
                 )
         else:
-            final_response = f"Analysis complete. Solver status: {status}"
+            final_response = synthesis_outage_reply(dict(state))
 
-    return {**state, "final_response": final_response, "error": degraded or state.get("error")}
+    return {
+        **state,
+        "final_response": final_response,
+        "error": degraded or state.get("error"),
+        "answer_check": answer_check,
+    }
+
+
+_CONTEXT_SOURCES = (
+    ("Original query", "query"),
+    ("Knowledge graph", "knowledge_graph"),
+    ("Solver result", "solver_output"),
+    ("Contract excerpt", "contract_excerpt"),
+    ("NOTE", "approval_note"),
+)
+
+
+def _context_source(part: str) -> str:
+    return next((name for prefix, name in _CONTEXT_SOURCES if part.startswith(prefix)), "context")
+
+
+def _threshold_text() -> str:
+    try:
+        return f"${float(get_settings().human_approval_cost_threshold):,.0f}"
+    except (TypeError, ValueError):
+        return "cost"
+
+
+def _approval_header(state: AgentState) -> str:
+    if not state.get("human_approval_required"):
+        return ""
+    status = state.get("approval_status")
+    if status == "approved":
+        return "✅ APPROVED — a supply-chain manager approved this decision.\n\n"
+    if status == "rejected":
+        return (
+            "❌ REJECTED — a supply-chain manager rejected this decision; "
+            "it will not be executed.\n\n"
+        )
+    return (
+        "⚠️ HUMAN APPROVAL REQUIRED — this decision exceeds the approval threshold "
+        "and awaits review by a supply-chain manager.\n\n"
+    )
+
+
+async def _ground_numbers(
+    llm: object,
+    prompt: list,
+    answer: str,
+    context: str,
+    state: AgentState,
+) -> tuple[str, dict, str | None]:
+    """P2: keep only answers whose numbers all appear in ``context``.
+
+    One regeneration names the offending figures. If they persist, a solver
+    answer is replaced by the solver result itself, and any other answer is
+    kept with a visible warning. Returns (answer, check record, error marker).
+    """
+    first = ungrounded_numbers(answer, context)
+    if not first:
+        return (
+            answer,
+            {"passed": True, "regenerated": False, "ungrounded_first": [], "ungrounded_final": []},
+            None,
+        )
+
+    retry = [
+        *prompt,
+        AIMessage(answer),
+        HumanMessage(
+            "These numbers in your answer do not appear in the context: "
+            + ", ".join(first)
+            + ". Rewrite the answer using only numbers that appear in the context, "
+            "copied as written. Do not compute new totals, differences or percentages."
+        ),
+    ]
+    try:
+        second: str = (await llm.ainvoke(retry)).content  # type: ignore[attr-defined]
+        final = ungrounded_numbers(second, context)
+    except Exception as exc:
+        logger.warning("answer regeneration failed: %s", exc)
+        second, final = answer, first
+
+    check = {
+        "passed": not final,
+        "regenerated": True,
+        "ungrounded_first": first,
+        "ungrounded_final": final,
+    }
+    if not final:
+        return second, check, None
+
+    logger.warning("numeric grounding failed after regeneration: %s", final)
+    solver_out = state.get("solver_output") or {}
+    if solver_out.get("status") not in (None, "no_solver_needed"):
+        notice = (
+            "I could not verify every figure in the written answer against the solver "
+            "output, so here is the solver result as computed:\n\n"
+        )
+        text = _approval_header(state) + notice + render_solver_result(solver_out)
+    else:
+        text = (
+            second
+            + "\n\n_Note: these figures could not be verified against the source data: "
+            + ", ".join(final)
+            + "._"
+        )
+    return text, check, "numeric_check_failed"
 
 
 # ---------------------------------------------------------------------------
@@ -727,6 +1017,7 @@ def _build_graph() -> object:
     builder.add_node("solver_dispatch", solver_dispatch_node)
     builder.add_node("human_gate", human_approval_gate)
     builder.add_node("synthesize", synthesize_response)
+    builder.add_node("help", clarify_or_help_node)
 
     builder.set_entry_point("classify")
 
@@ -737,6 +1028,7 @@ def _build_graph() -> object:
             "kg_query": "kg_agent",
             "contract_query": "contract_agent",
             "or_solve": "solver_dispatch",
+            "help": "help",
         },
     )
 
@@ -759,6 +1051,7 @@ def _build_graph() -> object:
 
     builder.add_edge("human_gate", "synthesize")
     builder.add_edge("synthesize", END)
+    builder.add_edge("help", END)
 
     # MemorySaver checkpointer lets human_gate interrupt() and later resume.
     # In-process only: a restart drops paused runs (the Redis record survives
@@ -793,6 +1086,7 @@ def _state_to_response(state: AgentState) -> WsResponse:
         # Degraded-path marker (e.g. llm_synthesis_failed) — routes_chat uses
         # this to keep fallback answers out of the semantic cache.
         error=state.get("error"),
+        answer_check=state.get("answer_check"),
     )
 
 
@@ -822,6 +1116,8 @@ async def run_orchestrator(query: str) -> WsResponse:
         "approval_status": None,
         "final_response": None,
         "error": None,
+        "classifier_degraded": False,
+        "answer_check": None,
     }
     thread_id = str(uuid.uuid4())
     config: RunnableConfig = {"configurable": {"thread_id": thread_id}}

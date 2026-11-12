@@ -99,6 +99,15 @@ def make_fallback_lm():  # -> dspy.LM | None
     )
 
 
+def missing_labels(artifact_text: str) -> set[str]:
+    """Intent labels the compiled artifact never mentions.
+
+    The artifact stores the label list inside its signature, so a program
+    compiled before a label was added can never emit that label.
+    """
+    return {label for label in VALID_INTENTS if label not in artifact_text}
+
+
 def _load_compiled():
     """Return (program, lm) or None; caches the outcome either way."""
     global _LOADED
@@ -114,6 +123,14 @@ def _load_compiled():
         lm = make_lm()
         _LOADED = (program, lm)
         logger.info("DSPy compiled intent classifier loaded from %s", ARTIFACT_PATH)
+        stale = missing_labels(ARTIFACT_PATH.read_text(encoding="utf-8"))
+        if stale:
+            logger.warning(
+                "Compiled intent classifier predates labels %s and cannot emit them; "
+                "such queries reach the help node only via low confidence. Recompile: "
+                "python backend/scripts/compile_intent_classifier.py",
+                sorted(stale),
+            )
         return _LOADED
     except Exception as exc:
         logger.warning("DSPy classifier unavailable (%s); using zero-shot baseline", exc)

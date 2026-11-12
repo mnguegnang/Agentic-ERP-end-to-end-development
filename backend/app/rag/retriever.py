@@ -11,6 +11,7 @@ Pipeline:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from dataclasses import dataclass
@@ -21,6 +22,7 @@ from rank_bm25 import BM25Okapi
 from sentence_transformers import SentenceTransformer
 
 from app.config import get_settings
+from app.rag.contextualizer import contextualized_text
 from app.rag.evaluator import (
     AMBIGUOUS,
     CORRECT,
@@ -190,25 +192,26 @@ async def _build_bm25_corpus(
     try:
         raw_dsn = dsn.replace("postgresql+asyncpg://", "postgresql://")
         conn = await asyncpg.connect(raw_dsn)
-        if supplier_id is not None:
-            rows = await conn.fetch(
-                "SELECT ce.id::text AS id, ce.chunk_text, ce.contract_id, c.supplier_id "
-                "FROM supply_chain.contract_embeddings ce "
-                "JOIN supply_chain.contracts c ON ce.contract_id = c.contract_id "
-                "WHERE c.supplier_id = $1",
-                supplier_id,
-            )
-        else:
-            rows = await conn.fetch(
-                "SELECT ce.id::text AS id, ce.chunk_text, ce.contract_id, c.supplier_id "
-                "FROM supply_chain.contract_embeddings ce "
-                "JOIN supply_chain.contracts c ON ce.contract_id = c.contract_id"
-            )
+        where = "WHERE c.supplier_id = $1" if supplier_id is not None else ""
+        params = (supplier_id,) if supplier_id is not None else ()
+        base = (
+            "SELECT ce.id::text AS id, ce.chunk_text, ce.contract_id, c.supplier_id{extra} "
+            "FROM supply_chain.contract_embeddings ce "
+            "JOIN supply_chain.contracts c ON ce.contract_id = c.contract_id "
+        )
+        try:
+            rows = await conn.fetch(base.format(extra=", ce.context_prefix") + where, *params)
+        except asyncpg.exceptions.UndefinedColumnError:
+            # Database created before contextual retrieval: index the chunks alone.
+            rows = await conn.fetch(base.format(extra="") + where, *params)
         await conn.close()
         meta = [dict(r) for r in rows]
         if not meta:
             return [], None
-        tokenised = [r["chunk_text"].lower().split() for r in meta]
+        tokenised = [
+            contextualized_text(r["chunk_text"], r.get("context_prefix")).lower().split()
+            for r in meta
+        ]
         return meta, BM25Okapi(tokenised)
     except Exception as exc:
         logger.warning("BM25 corpus load failed: %s", exc)
@@ -242,14 +245,15 @@ async def _hybrid_retrieve(
     # 1. Embed query
     try:
         embedder = _get_embedder()
-        query_vec: list[float] = embedder.encode(query, normalize_embeddings=True).tolist()
+        # CPU-bound model call: run it in a worker thread, not on the event loop
+        # (Python asyncio guide, "Running Blocking Code").
+        encoded = await asyncio.to_thread(embedder.encode, query, normalize_embeddings=True)
+        query_vec: list[float] = encoded.tolist()
     except Exception as exc:
         logger.warning("Embedding failed: %s", exc)
         return None
 
     # 2. Dense (pgvector) + sparse-corpus load in parallel via asyncio.gather
-    import asyncio
-
     dense_task = _pgvector_search(query_vec, supplier_id, dense_k, s.database_url)
     corpus_task = _load_bm25_corpus(supplier_id, s.database_url)
     dense_results, (bm25_meta, bm25_index) = await asyncio.gather(dense_task, corpus_task)
@@ -257,13 +261,15 @@ async def _hybrid_retrieve(
     # 3. BM25 sparse search
     sparse_results: list[dict] = []
     if bm25_index is not None and bm25_meta:
-        sparse_results = _bm25_search(query, bm25_meta, bm25_index, sparse_k)
+        sparse_results = await asyncio.to_thread(
+            _bm25_search, query, bm25_meta, bm25_index, sparse_k
+        )
 
     # 4. RRF fusion
     fused = reciprocal_rank_fusion(dense_results, sparse_results)
 
     # 5. CrossEncoder re-rank
-    return rerank(query, fused, top_k=top_k)
+    return await asyncio.to_thread(rerank, query, fused, top_k)
 
 
 async def _evaluate_documents(query: str, reranked: list[dict]) -> CRAGResult | None:

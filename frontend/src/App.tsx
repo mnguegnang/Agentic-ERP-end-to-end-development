@@ -42,6 +42,9 @@ const App: React.FC = () => {
   const [kgSubgraph, setKgSubgraph] = useState<KGSubgraph | null>(null)
   const [toasts, setToasts] = useState<Toast[]>([])
   const toastIdRef = useRef(0)
+  // The request we are still waiting on: its id and the user message that
+  // started it. Replies carrying any other id were stopped and are dropped.
+  const activeRequestRef = useRef<{ requestId: string; messageId: string } | null>(null)
 
   const showToast = useCallback((message: string, type: Toast['type'] = 'info') => {
     const id = ++toastIdRef.current
@@ -50,6 +53,14 @@ const App: React.FC = () => {
   }, [])
 
   const handleIncoming = useCallback((raw: string) => {
+    try {
+      const frame = JSON.parse(raw) as { type?: string; request_id?: string | null }
+      if (frame.type === 'stopped') return // server ack of a stop — UI already updated
+      if (frame.request_id && frame.request_id !== activeRequestRef.current?.requestId) {
+        return // reply to a request the user stopped or cleared
+      }
+    } catch { /* not JSON — shown as raw text below */ }
+    activeRequestRef.current = null
     setIsLoading(false)
     try {
       const parsed = JSON.parse(raw) as {
@@ -118,20 +129,58 @@ const App: React.FC = () => {
 
   const handleSend = useCallback(
     (text: string) => {
+      const messageId = `${Date.now()}-${Math.random()}`
+      // Not crypto.randomUUID(): it is undefined when the app is opened over plain http on a LAN host
+      const requestId = `${Date.now()}-${Math.random().toString(36).slice(2)}`
       setMessages((prev) => [
         ...prev,
-        {
-          id: `${Date.now()}-${Math.random()}`,
-          role: 'user',
-          content: text,
-          timestamp: new Date(),
-        },
+        { id: messageId, role: 'user', content: text, timestamp: new Date() },
       ])
+      activeRequestRef.current = { requestId, messageId }
       setIsLoading(true)
-      sendMessage(JSON.stringify({ role: 'user', content: text }))
+      sendMessage(JSON.stringify({ role: 'user', content: text, request_id: requestId }))
     },
     [sendMessage],
   )
+
+  // Stop waiting for the in-flight request and tell the server to cancel it.
+  // Returns the id of the user message that was stopped, if any.
+  const stopActiveRequest = useCallback((): string | null => {
+    const active = activeRequestRef.current
+    activeRequestRef.current = null
+    setIsLoading(false)
+    if (!active) return null
+    sendMessage(JSON.stringify({ type: 'stop', request_id: active.requestId }))
+    return active.messageId
+  }, [sendMessage])
+
+  const handleStop = useCallback(() => {
+    const stoppedId = stopActiveRequest()
+    if (!stoppedId) return
+    setMessages((prev) =>
+      prev.map((m) => (m.id === stoppedId && m.role === 'user' ? { ...m, stopped: true } : m)),
+    )
+  }, [stopActiveRequest])
+
+  const handleNewChat = useCallback(() => {
+    const hasPendingApproval = messages.some(
+      (m) => m.role === 'assistant' && m.approvalStatus === 'pending',
+    )
+    if (
+      hasPendingApproval &&
+      !window.confirm(
+        'This conversation has a decision awaiting approval. Starting a new chat removes its Approve/Reject card from this browser. Continue?',
+      )
+    ) {
+      return
+    }
+    stopActiveRequest()
+    setMessages([])
+    setSolverResult(null)
+    setSolverHistory([])
+    setKgSubgraph(null)
+    showToast('Started a new conversation')
+  }, [messages, stopActiveRequest, showToast])
 
   const handleApprove = useCallback(
     async (msgId: string, approved: boolean, password: string): Promise<boolean> => {
@@ -225,6 +274,8 @@ const App: React.FC = () => {
               isLoading={isLoading}
               connectionState={connectionState}
               onSend={handleSend}
+              onStop={handleStop}
+              onNewChat={handleNewChat}
               onApprove={handleApprove}
               onReconnect={reconnect}
               isDark={isDark}

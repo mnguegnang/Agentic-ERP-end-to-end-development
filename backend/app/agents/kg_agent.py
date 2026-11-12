@@ -21,6 +21,13 @@ from app.api.schemas import EntityExtractionResult, RelationSelectionResult
 from app.config import get_settings
 from app.kg.client import execute_read
 from app.kg.queries import QUERIES
+from app.kg.schema import (
+    ENTITY_INDEX,
+    MAX_TRAVERSAL_DEPTH,
+    active_relation_types,
+    escape_lucene,
+    relation_menu,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -33,23 +40,14 @@ Return entity names as they appear in the query and classify each type."""
 _RELATION_SYSTEM = """\
 You are a relation selector for a supply-chain knowledge graph.
 Given a query and a list of seed entities, select an ordered list of up to 4
-relation types to traverse. Choose from:
-  PROVIDES, SUPPLIED_BY, USED_IN, STORED_AT, SHIPS_TO,
-  ALTERNATIVE_FOR, MANAGED_BY, DISRUPTS.
+relation types to traverse (outgoing direction). Choose only from:
+{menu}
 Return the list that most directly answers the query."""
 
-# Allowed relation types (security whitelist — matches KG schema)
-_ALLOWED_RELATIONS = {
-    "PROVIDES",
-    "SUPPLIED_BY",
-    "USED_IN",
-    "STORED_AT",
-    "SHIPS_TO",
-    "ALTERNATIVE_FOR",
-    "MANAGED_BY",
-    "DISRUPTS",
-    "BOUND_BY",
-}
+
+def relation_system_prompt() -> str:
+    """Relation prompt listing only relations that exist (app.kg.schema)."""
+    return _RELATION_SYSTEM.format(menu=relation_menu())
 
 
 def _make_llm() -> ChatOpenAI:
@@ -60,6 +58,7 @@ def _make_llm() -> ChatOpenAI:
         api_key=s.github_token,  # type: ignore[arg-type]
         temperature=0.0,
         max_tokens=512,  # type: ignore[call-arg]
+        **s.llm_request_kwargs,
     )
 
 
@@ -121,21 +120,28 @@ def _heuristic_extract(query: str) -> EntityExtractionResult:
 def _heuristic_relations(query: str) -> RelationSelectionResult:
     """Keyword-based relation selection used when LLM is unavailable."""
     q = query.lower()
+    # Only relations the graph actually has (app.kg.schema). The graph has no
+    # ALTERNATIVE_FOR edge: alternatives are other suppliers PROVIDING the
+    # same component, so start from what the seed provides.
     if any(kw in q for kw in ("alternative", "backup", "substitute")):
-        path = ["ALTERNATIVE_FOR", "SUPPLIED_BY"]
+        path = ["PROVIDES", "USED_IN"]
     elif any(kw in q for kw in ("contract", "clause", "agreement")):
         path = ["BOUND_BY"]
-    elif any(kw in q for kw in ("component", "part", "material")):
-        path = ["USED_IN", "SUPPLIED_BY"]
-    elif any(kw in q for kw in ("warehouse", "storage", "stored")):
-        path = ["STORED_AT"]
+    elif any(kw in q for kw in ("work center", "workcenter", "process", "machine")):
+        path = ["PROCESSED_AT"]
+    elif any(kw in q for kw in ("disruption", "disrupt", "affect", "impact")):
+        path = ["PROVIDES", "USED_IN", "SHIPS_TO"]
+    elif any(kw in q for kw in ("warehouse", "storage", "stored", "distribution")):
+        path = ["SHIPS_TO"]
     elif any(kw in q for kw in ("ship", "deliver", "route")):
         path = ["SHIPS_TO"]
-    elif any(kw in q for kw in ("disruption", "disrupt")):
-        path = ["DISRUPTS", "SUPPLIED_BY"]
+    elif any(kw in q for kw in ("component", "part", "material")):
+        path = ["PROVIDES", "USED_IN"]
     else:
         # Default: full supply chain traversal
         path = ["SUPPLIED_BY", "PROVIDES", "USED_IN"]
+    allowed = active_relation_types()
+    path = [r for r in path if r in allowed] or sorted(allowed)[:1]
     return RelationSelectionResult(relation_path=path, reasoning="heuristic")
 
 
@@ -150,12 +156,13 @@ async def _select_relations(query: str, entities: list[str]) -> RelationSelectio
         )
         result: RelationSelectionResult = await structured.ainvoke(  # type: ignore[assignment]
             [
-                SystemMessage(_RELATION_SYSTEM),
+                SystemMessage(relation_system_prompt()),
                 HumanMessage(f"Query: {query}\nEntities: {', '.join(entities)}"),
             ]
         )
-        # Enforce whitelist: drop any relation types not in _ALLOWED_RELATIONS
-        safe_path = [r for r in result.relation_path if r in _ALLOWED_RELATIONS]
+        # Enforce whitelist: drop relation types the graph does not have
+        allowed = active_relation_types()
+        safe_path = [r for r in result.relation_path if r in allowed]
         if safe_path:
             return RelationSelectionResult(
                 relation_path=safe_path,
@@ -167,16 +174,35 @@ async def _select_relations(query: str, entities: list[str]) -> RelationSelectio
         return _heuristic_relations(query)
 
 
+async def resolve_entity(name: str, limit: int = 5) -> list[dict]:
+    """Ranked node candidates for ``name`` (exact match first, then score).
+
+    Uses the ``entity_names`` full-text index; falls back to a deterministic
+    substring match when the index is missing.
+    """
+    lucene = escape_lucene(name.strip())
+    if not lucene:
+        return []
+    rows = await execute_read(
+        QUERIES["resolve_entity"], index=ENTITY_INDEX, lucene=lucene, term=name, limit=limit
+    )
+    if rows:
+        return rows
+    return await execute_read(QUERIES["resolve_entity_fallback"], term=name, limit=limit)
+
+
 async def _traverse(
-    seed_id: str,
+    seed_element_id: str,
     relation_path: list[str],
     limit: int = 50,
+    max_depth: int = MAX_TRAVERSAL_DEPTH,
 ) -> list[dict]:
-    """Step 3 — execute whitelisted traversal Cypher."""
+    """Step 3 — execute whitelisted traversal Cypher from a resolved node."""
     return await execute_read(
         QUERIES["traverse_supply_network"],
-        seed_id=seed_id,
+        seed_element_id=seed_element_id,
         allowed_relations=relation_path,
+        max_depth=max_depth,
         limit=limit,
     )
 
@@ -208,26 +234,31 @@ async def kg_agent_node(state: AgentState) -> AgentState:
     relation_result = await _select_relations(query, entities)
     relation_path = relation_result.relation_path
 
-    # Step 3: traversal from first seed entity
+    # Step 3: resolve each entity to ranked graph nodes, traverse from the best
+    default_path = [
+        r for r in ("PROVIDES", "SUPPLIED_BY", "USED_IN") if r in active_relation_types()
+    ]
     seed_id = entities[0]
-    rows = await _traverse(seed_id, relation_path)
-
-    # Step 4: self-correction — if empty, retry with PROVIDES + SUPPLIED_BY fallback
-    if not rows:
-        logger.info(
-            "KG traversal returned 0 rows for seed=%r path=%r; retrying with SUPPLIED_BY/PROVIDES",
-            seed_id,
-            relation_path,
-        )
-        rows = await _traverse(seed_id, ["PROVIDES", "SUPPLIED_BY", "USED_IN"])
-
-    # Step 5: also try remaining entities as seeds if still empty
-    if not rows:
-        for alt_seed in entities[1:]:
-            rows = await _traverse(alt_seed, ["PROVIDES", "SUPPLIED_BY", "USED_IN"])
-            if rows:
-                seed_id = alt_seed
-                break
+    candidates: list[dict] = []
+    rows: list[dict] = []
+    for entity in entities:
+        candidates = await resolve_entity(entity)
+        if not candidates:
+            continue
+        seed = candidates[0]
+        seed_id = str(seed.get("name") or entity)
+        rows = await _traverse(str(seed["element_id"]), relation_path)
+        # Step 4: self-correction — empty path, retry with the default chain
+        if not rows and default_path and default_path != relation_path:
+            logger.info(
+                "KG traversal returned 0 rows for seed=%r path=%r; retrying with %s",
+                seed_id,
+                relation_path,
+                default_path,
+            )
+            rows = await _traverse(str(seed["element_id"]), default_path)
+        if rows:
+            break
 
     # Convert flat rows to vis-network compatible nodes/edges
     nodes_seen: dict[str, dict] = {}
@@ -282,6 +313,10 @@ async def kg_agent_node(state: AgentState) -> AgentState:
         "edges": edges,
         "paths": rows,
         "seed_entity": seed_id,
+        # Other ranked matches, so an ambiguous name ("Electronics") is visible.
+        "seed_candidates": [
+            {k: c.get(k) for k in ("name", "label", "score")} for c in candidates[:5]
+        ],
         "relation_path": relation_path,
     }
 

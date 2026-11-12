@@ -165,3 +165,4 @@ class ContractEmbedding(Base):
     chunk_index = Column(Integer, nullable=False)
     chunk_text = Column(Text, nullable=False)
     embedding = Column(Vector(1024))
+    context_prefix = Column(Text, nullable=True)  # contextual retrieval (P7a)

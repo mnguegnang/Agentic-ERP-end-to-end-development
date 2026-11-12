@@ -16,6 +16,8 @@ interface BaseMessage {
 
 export interface UserMessage extends BaseMessage {
   role: 'user'
+  /** The user stopped this request before an answer arrived. */
+  stopped?: boolean
 }
 
 export interface AssistantMessage extends BaseMessage {

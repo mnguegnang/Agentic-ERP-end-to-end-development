@@ -73,6 +73,7 @@ async def evaluate_relevance(query: str, top_doc: dict | None) -> str:
             api_key=s.github_token,  # type: ignore[arg-type]
             temperature=0.0,
             max_tokens=256,  # type: ignore[call-arg]
+            **s.llm_request_kwargs,
         )
         structured = with_quota_fallback(
             llm.with_structured_output(_RelevanceLabel),
@@ -133,6 +134,7 @@ async def evaluate_relevance_batch(query: str, docs: list[dict]) -> list[str]:
             api_key=s.github_token,  # type: ignore[arg-type]
             temperature=0.0,
             max_tokens=512,  # type: ignore[call-arg]
+            **s.llm_request_kwargs,
         )
         structured = with_quota_fallback(
             llm.with_structured_output(_RelevanceLabels),
@@ -178,6 +180,7 @@ async def rewrite_query(query: str) -> str | None:
             api_key=s.github_token,  # type: ignore[arg-type]
             temperature=0.0,
             max_tokens=128,  # type: ignore[call-arg]
+            **s.llm_request_kwargs,
         )
         llm_with_fallback = with_quota_fallback(llm, max_tokens=128)
         response = await llm_with_fallback.ainvoke(

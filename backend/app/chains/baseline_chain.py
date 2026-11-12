@@ -120,6 +120,7 @@ async def run_baseline_chain(query: str) -> WsResponse:
         api_key=settings.github_token,  # type: ignore[arg-type]
         temperature=settings.llm_temperature,
         max_tokens=settings.llm_max_tokens,  # type: ignore[call-arg]
+        **settings.llm_request_kwargs,
     )
     tool = _make_solve_mcnf_tool()
     llm_with_tools = llm.bind_tools([tool])

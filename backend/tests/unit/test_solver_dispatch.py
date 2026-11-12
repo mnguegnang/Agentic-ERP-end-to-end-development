@@ -1,7 +1,7 @@
 """Unit tests — solver dispatch node (Blueprint §4.6).
 
 Tests verify:
-  1. Each intent routes to the correct solver (mocked).
+  1. Each intent routes to the correct solver (mocked) with the extracted params.
   2. mcnf_solve calls _extract_mcnf_params then solve_mcnf.
   3. Unknown / kg_query intent returns no_solver_needed.
   4. Solver failure is caught and wrapped in error dict.
@@ -13,7 +13,46 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from app.agents.graph_state import AgentState
-from app.agents.orchestrator import solver_dispatch_node
+from app.agents.orchestrator import Extraction, solver_dispatch_node
+from app.api.schemas import (
+    AnalyzeBullwhipInput,
+    SolveDisruptionInput,
+    SolveJspInput,
+    SolveMeioInput,
+    SolveRobustInput,
+    SolveVrpInput,
+)
+
+# One valid parameter set per solver intent.
+_VALID_PARAMS = {
+    "jsp_schedule": SolveJspInput.model_validate(
+        {"jobs": [{"operations": [{"machine": 0, "duration": 3}]}]}
+    ),
+    "vrp_route": SolveVrpInput.model_validate(
+        {
+            "locations": [
+                {"id": "D", "x": 0, "y": 0, "demand": 0},
+                {"id": "A", "x": 1, "y": 1, "demand": 5},
+            ],
+            "vehicle_capacity": 10,
+            "num_vehicles": 1,
+        }
+    ),
+    "robust_allocate": SolveRobustInput.model_validate(
+        {"suppliers": [{"cost_mean": 1, "cost_uncertainty": 0.1, "capacity": 10}], "demand": 5}
+    ),
+    "meio_optimize": SolveMeioInput.model_validate(
+        {"stages": [{"holding_cost": 1, "demand_std": 1, "lead_time": 1}]}
+    ),
+    "bullwhip_analyze": AnalyzeBullwhipInput.model_validate({"demand_series": [1, 2, 3]}),
+    "disruption_resource": SolveDisruptionInput.model_validate(
+        {
+            "affected_components": ["C1"],
+            "alt_suppliers": [{"id": "S", "component": "C1", "cost": 1, "capacity": 5}],
+            "demands": [{"component": "C1", "quantity": 3}],
+        }
+    ),
+}
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -48,7 +87,7 @@ def _patch_dispatch_settings() -> MagicMock:
 
 
 # ---------------------------------------------------------------------------
-# Non-mcnf solver dispatches — stubs called with empty params
+# Non-mcnf solver dispatches — stubs called with the extracted params
 # ---------------------------------------------------------------------------
 
 
@@ -88,6 +127,10 @@ async def test_solver_dispatch_calls_correct_solver(
         patch(
             "app.agents.orchestrator.get_settings",
             return_value=_patch_dispatch_settings(),
+        ),
+        patch(
+            "app.agents.orchestrator._extract_solver_params",
+            AsyncMock(return_value=Extraction(_VALID_PARAMS[intent])),
         ),
         patch(solver_module_path, mock_solver),
     ):
@@ -143,7 +186,7 @@ async def test_solver_dispatch_mcnf_param_extraction_called() -> None:
 
 @pytest.mark.asyncio
 async def test_solver_dispatch_mcnf_param_extraction_failure() -> None:
-    """If _extract_mcnf_params returns None, solver_output has param_extraction_failed."""
+    """If MCNF extraction fails, the user is asked for the missing values (P4)."""
     state = _make_state("mcnf_solve")
 
     with (
@@ -158,7 +201,8 @@ async def test_solver_dispatch_mcnf_param_extraction_failure() -> None:
     ):
         result = await solver_dispatch_node(state)
 
-    assert result["solver_output"]["status"] == "param_extraction_failed"
+    assert result["solver_output"]["status"] == "needs_clarification"
+    assert result["error"] == "param_extraction_failed"
 
 
 @pytest.mark.asyncio
@@ -196,8 +240,12 @@ async def test_solver_dispatch_passes_extracted_robust_params() -> None:
 
 
 @pytest.mark.asyncio
-async def test_solver_dispatch_extraction_failure_falls_back_to_defaults() -> None:
-    """If parameter extraction fails, the solver is still called with empty defaults."""
+async def test_solver_dispatch_extraction_failure_asks_instead_of_solving() -> None:
+    """If parameter extraction fails, no solver runs on empty defaults (P4).
+
+    The old behaviour returned a trivial OPTIMAL result for an empty instance,
+    which synthesis then presented as an answer.
+    """
     mock_solver = MagicMock(return_value={"status": "OPTIMAL", "makespan": 0, "schedule": []})
     state = _make_state("jsp_schedule")
 
@@ -214,8 +262,9 @@ async def test_solver_dispatch_extraction_failure_falls_back_to_defaults() -> No
     ):
         result = await solver_dispatch_node(state)
 
-    mock_solver.assert_called_once_with(jobs=[])
-    assert result["solver_output"]["status"] == "OPTIMAL"
+    mock_solver.assert_not_called()
+    assert result["solver_output"]["status"] == "needs_clarification"
+    assert "operations" in result["solver_output"]["clarification"]
 
 
 @pytest.mark.asyncio
@@ -228,6 +277,10 @@ async def test_solver_dispatch_solver_exception_caught() -> None:
         patch(
             "app.agents.orchestrator.get_settings",
             return_value=_patch_dispatch_settings(),
+        ),
+        patch(
+            "app.agents.orchestrator._extract_solver_params",
+            AsyncMock(return_value=Extraction(_VALID_PARAMS["bullwhip_analyze"])),
         ),
         patch("app.agents.orchestrator.analyze_bullwhip", mock_solver),
     ):

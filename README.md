@@ -44,9 +44,9 @@ Agentic ERP Supply Chain Copilot is a production-grade multi-agent system that a
 
 ### Subsystems
 
-**Intent Classification** — 10 intents: `mcnf_solve`, `jsp_schedule`, `vrp_route`, `robust_allocate`, `meio_optimize`, `bullwhip_analyze`, `disruption_resource`, `kg_query`, `contract_query`, `multi_step`. Confidence threshold: 0.7. Two classifier paths: a DSPy-compiled program if `agents/compiled_intent_classifier.json` exists (opt-in, see `backend/scripts/compile_intent_classifier.py`), otherwise a zero-shot structured-output prompt. On an HTTP 429 (GitHub Models quota exhausted), the call first retries once on Claude Haiku 4.5 (if `ANTHROPIC_API_KEY` is set), then falls back to deterministic keyword rules.
+**Intent Classification** — 11 intents: `mcnf_solve`, `jsp_schedule`, `vrp_route`, `robust_allocate`, `meio_optimize`, `bullwhip_analyze`, `disruption_resource`, `kg_query`, `contract_query`, `multi_step`, `out_of_scope_or_help`. Meta questions ("what can you do?"), off-topic requests and low-confidence queries get a deterministic help or clarification reply, with no LLM call. Confidence threshold: 0.7. Two classifier paths: a DSPy-compiled program if `agents/compiled_intent_classifier.json` exists (opt-in, see `backend/scripts/compile_intent_classifier.py`), otherwise a zero-shot structured-output prompt. On an HTTP 429 (GitHub Models quota exhausted), the call first retries once on Claude Haiku 4.5 (if `ANTHROPIC_API_KEY` is set), then falls back to deterministic keyword rules.
 
-DSPy optimization (MIPROv2 `auto=medium`, Claude Haiku 4.5), measured by 5-fold cross-validation on 100 hand-labelled queries (10 per intent) — each query scored by a fold model that never trained on it, so no train/test contamination — lifts held-out intent accuracy from **91.0% → 99.0%** (**+8.0 ± 4.5 pp**, every fold improved). No hand-authored prompt: the optimizer selects instructions and few-shot demonstrations against the accuracy metric. Reproduce with `python backend/scripts/crossval_intent_classifier.py --llm haiku`. Caveats: single-annotator labels reflecting the author's anticipated query distribution (not production traffic); the compiled program adds per-query latency over the zero-shot path.
+DSPy optimization (MIPROv2 `auto=medium`, Claude Haiku 4.5), measured by 5-fold cross-validation on 100 hand-labelled queries (10 per intent) — each query scored by a fold model that never trained on it, so no train/test contamination — lifts held-out intent accuracy from **91.0% → 99.0%** (**+8.0 ± 4.5 pp**, every fold improved). No hand-authored prompt: the optimizer selects instructions and few-shot demonstrations against the accuracy metric. Reproduce with `python backend/scripts/crossval_intent_classifier.py --llm haiku`. Caveats: single-annotator labels reflecting the author's anticipated query distribution (not production traffic); the compiled program adds per-query latency over the zero-shot path. This figure was measured before the 11th intent (`out_of_scope_or_help`) was added. The labelled set now has 110 queries, so the command above measures a different set; re-run it after recompiling the classifier.
 
 **CRAG Pipeline** — BGE-large-en-v1.5 embeddings → pgvector cosine + BM25 → RRF@60 fusion → CrossEncoder rerank (ms-marco-MiniLM-L-12-v2) → per-document LLM relevance labeling in one batched call. Irrelevant chunks are dropped individually rather than gating on the top-1 result; if every chunk is irrelevant, the query is rewritten once and retrieval is retried before returning `no_answer`.
 
@@ -146,6 +146,11 @@ MOCK_LLM=true pytest backend/tests/integration/test_agent_eval.py -v
 
 # CRAG Recall@5 gate
 MOCK_NEO4J=true pytest backend/tests/integration/test_crag_recall.py -v
+
+# Reliability evaluation: pass^k, failure table, MLflow groundedness judge
+# (spends LLM quota; needs the live stack and MLFLOW_TRACKING_URI)
+python backend/scripts/run_reliability_eval.py --k 4 --limit 20
+python backend/scripts/judge_validation.py --help   # validate the judge first
 
 # Red-team injection tests
 pytest backend/tests/red_team/ -v --tb=short

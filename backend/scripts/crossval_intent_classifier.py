@@ -325,6 +325,39 @@ def main() -> int:
         f"(each of {pooled_total} valid-fold queries scored by a model that never trained on it)"
     )
     print("=" * 72)
+
+    from app.mlflow_tracking import log_eval_run
+
+    fold_metrics: dict[str, float] = {}
+    for i, (b, c, d) in enumerate(per_fold, start=1):
+        fold_metrics[f"valid_fold_{i}_baseline_acc"] = b
+        fold_metrics[f"valid_fold_{i}_compiled_acc"] = c
+        fold_metrics[f"valid_fold_{i}_delta_pp"] = d * 100
+    run_id = log_eval_run(
+        run_name=f"intent-cv-{args.llm}-{args.auto}",
+        params={
+            "provider": provider,
+            "optimizer": "mipro",
+            "auto": args.auto,
+            "folds": args.folds,
+            "seed": _SEED,
+            "n_examples": n,
+        },
+        metrics={
+            "baseline_acc_mean": base_mean / 100,
+            "compiled_acc_mean": comp_mean / 100,
+            "delta_pp_mean": delta_mean,
+            "delta_pp_std": delta_sd,
+            "pooled_baseline_acc": pooled_baseline_correct / pooled_total,
+            "pooled_compiled_acc": pooled_compiled_correct / pooled_total,
+            "valid_folds": float(valid),
+            **fold_metrics,
+        },
+        # A partial run must never be mistaken for the full k-fold number.
+        tags={"eval": "intent_classifier_cv", "partial": str(partial).lower()},
+    )
+    if run_id:
+        print(f"  logged to MLflow run : {run_id}")
     if partial:
         print(
             "  NOTE: partial run — treat the metric as indicative, not final. "

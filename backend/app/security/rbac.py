@@ -16,7 +16,7 @@ class Role(StrEnum):
 
 # Map role → allowed intents
 ROLE_PERMISSIONS: dict[Role, frozenset[str]] = {
-    Role.VIEWER: frozenset({"kg_query", "contract_query"}),
+    Role.VIEWER: frozenset({"kg_query", "contract_query", "out_of_scope_or_help"}),
     Role.ANALYST: frozenset(
         {
             "kg_query",
@@ -29,6 +29,7 @@ ROLE_PERMISSIONS: dict[Role, frozenset[str]] = {
             "vrp_route",
             "robust_allocate",
             "multi_step",
+            "out_of_scope_or_help",
         }
     ),
     Role.ADMIN: frozenset({"*"}),

@@ -1,15 +1,15 @@
-"""M6 Agent Evaluation Harness — 100 labelled queries (Blueprint §5.1.2, §6.2 M6).
+"""M6 Agent Evaluation Harness — 110 labelled queries (Blueprint §5.1.2, §6.2 M6).
 
 Metrics computed:
-  intent_classification_accuracy   >= 90%   (10 intents × 10 queries each)
+  intent_classification_accuracy   >= 90%   (11 intents × 10 queries each)
   tool_invocation_precision         >= 95%   (correct MCP tool called for the intent)
 
-All 100 test cases are deterministic — ALL external I/O is mocked (no LLM quota).
+All 110 test cases are deterministic — ALL external I/O is mocked (no LLM quota).
 The harness patches classify_intent to return known IntentClassification objects and
 verifies that route_by_intent() produces the correct downstream edge.
 
 §5.1.2 targets:
-  Intent classification accuracy   >= 90%  on 100 labeled queries
+  Intent classification accuracy   >= 90%  on 110 labeled queries
   Tool invocation precision         >= 95%  (does the LLM call the correct MCP tool?)
   Parameter extraction accuracy     >= 85%  — tested separately per solver unit tests
 """
@@ -26,7 +26,7 @@ from app.agents.orchestrator import classify_intent, route_by_intent
 from app.api.schemas import IntentClassification
 
 # ---------------------------------------------------------------------------
-# Labelled dataset — 10 queries per intent (100 total)
+# Labelled dataset — 10 queries per intent (110 total)
 # Each entry: (query_text, expected_intent, expected_route, expected_ddd_context)
 # ---------------------------------------------------------------------------
 
@@ -649,9 +649,70 @@ LABELLED_DATASET: list[LabelledQuery] = [
         "kg_query",
         "visibility",
     ),
+    # ── out_of_scope_or_help (10): meta questions and off-topic requests ──
+    LabelledQuery(
+        "Tell me an example of question to ask",
+        "out_of_scope_or_help",
+        "help",
+        "visibility",
+    ),
+    LabelledQuery(
+        "What can you do?",
+        "out_of_scope_or_help",
+        "help",
+        "visibility",
+    ),
+    LabelledQuery(
+        "How do I use this copilot?",
+        "out_of_scope_or_help",
+        "help",
+        "visibility",
+    ),
+    LabelledQuery(
+        "Hi there!",
+        "out_of_scope_or_help",
+        "help",
+        "visibility",
+    ),
+    LabelledQuery(
+        "Which kinds of supply-chain questions can you answer?",
+        "out_of_scope_or_help",
+        "help",
+        "visibility",
+    ),
+    LabelledQuery(
+        "Give me some sample queries I could try",
+        "out_of_scope_or_help",
+        "help",
+        "visibility",
+    ),
+    LabelledQuery(
+        "What's the weather in Paris tomorrow?",
+        "out_of_scope_or_help",
+        "help",
+        "visibility",
+    ),
+    LabelledQuery(
+        "Write me a poem about the ocean",
+        "out_of_scope_or_help",
+        "help",
+        "visibility",
+    ),
+    LabelledQuery(
+        "Who won the football world cup in 2018?",
+        "out_of_scope_or_help",
+        "help",
+        "visibility",
+    ),
+    LabelledQuery(
+        "Translate 'good morning' into Spanish",
+        "out_of_scope_or_help",
+        "help",
+        "visibility",
+    ),
 ]
 
-assert len(LABELLED_DATASET) == 100, f"Expected 100 queries, got {len(LABELLED_DATASET)}"
+assert len(LABELLED_DATASET) == 110, f"Expected 110 queries, got {len(LABELLED_DATASET)}"
 
 # ---------------------------------------------------------------------------
 # Tool precision map — which tool should be called for each intent
@@ -668,6 +729,7 @@ INTENT_TO_TOOL: dict[str, str] = {
     "robust_allocate": "solve_robust_minmax",
     "contract_query": "search_contracts",
     "multi_step": "traverse_supply_network",  # KG first
+    "out_of_scope_or_help": "help_reply",  # deterministic reply, no MCP tool
 }
 
 # ---------------------------------------------------------------------------
@@ -781,13 +843,13 @@ async def test_classify_intent_propagates_to_state(sample: LabelledQuery) -> Non
 
 # ---------------------------------------------------------------------------
 # Test 3: Aggregate accuracy metric (§5.1.2 >= 90%)
-# Runs ALL 100 route_by_intent calls and asserts overall accuracy >= 90%.
+# Runs ALL 110 route_by_intent calls and asserts overall accuracy >= 90%.
 # This is the M6 milestone gate check.
 # ---------------------------------------------------------------------------
 
 
 def test_overall_intent_routing_accuracy_meets_m6_target() -> None:
-    """Overall routing accuracy over 100 labelled queries must be >= 90% (§5.1.2 M6)."""
+    """Overall routing accuracy over 110 labelled queries must be >= 90% (§5.1.2 M6)."""
     correct = 0
     failures: list[str] = []
 

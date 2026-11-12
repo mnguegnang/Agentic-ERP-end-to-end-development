@@ -1,18 +1,26 @@
-"""Redis semantic cache (Blueprint §4.8).
+"""Redis semantic cache (Blueprint §4.8), scoped per (tenant, role).
 
 Two-level lookup, checked *before* the LangGraph traversal:
 
-  1. Exact match  — SHA-256 of the normalised query.
-  2. Semantic match — cosine similarity between the query embedding and the
-     embeddings of recently cached queries (threshold is deliberately high:
-     a false cache hit is worse than a miss).
+  1. Exact match  — SHA-256 of the normalised query, under a scope prefix.
+  2. Semantic match — one KNN query on a Redis Query Engine FLAT vector index,
+     pre-filtered by the (tenant, role) TAG fields. Threshold is deliberately
+     high: a false cache hit is worse than a miss.
 
-The key is derived from the raw query only — intent is not known until after
-classification, which is exactly the work the cache is meant to skip.
+Why scoped: an answer computed under one user's rights must never be served to
+another tenant or role. Why FLAT + pre-filter: Redis recommends FLAT "when you
+have small datasets (< 1M vectors) or when perfect search accuracy is more
+important than search latency", and a filter clause in front of KNN restricts
+the candidates to the caller's scope (redis.io, "Vectors" → "FLAT index",
+"KNN vector search" — hybrid queries need DIALECT >= 2). This replaces a SCAN
+over up to 512 keys per lookup.
 
-Embeddings are supplied via an injected ``embed_fn`` so unit tests don't need
-sentence-transformers, and the production factory reuses the BGE model already
-loaded for CRAG retrieval.
+The vector index needs the Query Engine (Redis Open Source 8+, or Redis Stack).
+Without it the semantic level is disabled with one warning and the exact level
+keeps working.
+
+Embeddings come from an injected ``embed_fn`` so unit tests don't need
+sentence-transformers; production reuses the BGE model CRAG already loads.
 """
 
 from __future__ import annotations
@@ -22,36 +30,64 @@ import hashlib
 import json
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 
 import numpy as np
 import redis.asyncio as redis
+from redis.commands.search.field import TagField, VectorField
+from redis.commands.search.indexDefinition import IndexDefinition, IndexType
+from redis.commands.search.query import Query
+from redis.exceptions import ResponseError
 
 logger = logging.getLogger(__name__)
 
 _RESP_PREFIX = "cache:resp:"
 _VEC_PREFIX = "cache:vec:"
+_INDEX_NAME = "idx:semcache"
 
-#: Cosine threshold for treating two queries as duplicates.  BGE embeddings
-#: are normalised, so the dot product is the cosine similarity.
+#: Cosine threshold for treating two queries as duplicates.
 _DEFAULT_SIMILARITY_THRESHOLD = 0.95
 
-#: Upper bound on candidate vectors examined per semantic lookup (SCAN cost).
-_DEFAULT_MAX_CANDIDATES = 512
+#: Nearest neighbours fetched per lookup; the lexical guard may reject some.
+_DEFAULT_KNN = 5
 
-# ---------------------------------------------------------------------------
-# Lexical guard for semantic matches.
-#
-# Two supply-chain queries can be >0.95 cosine similar yet have completely
-# different answers when they differ only in a *parameter*: "Allocate 400
-# units…" vs "Allocate 1000 units…", or "payment terms for supplier 4" vs
-# "supplier 5", or the graph for "TQ-Electronics" vs "SHA-Electronics".  The
-# embedding washes those tokens out.  So a semantic hit is only accepted when
-# the two queries share the SAME discriminating tokens: the multiset of
-# numbers and the set of entity codes (hyphenated / alphanumeric identifiers).
-# Pure-language paraphrases (same numbers/codes, different filler words) still
-# hit; parameter changes do not.
-# ---------------------------------------------------------------------------
+_TAG_SPECIAL = re.compile(r"([^A-Za-z0-9_])")
+
+
+def escape_tag(value: str) -> str:
+    """Backslash-escape every non-alphanumeric character for a TAG query.
+
+    redis.io, "Tag fields" → "Handle special characters": tag values may hold
+    punctuation, but it must be escaped in queries.
+    """
+    return _TAG_SPECIAL.sub(r"\\\1", value)
+
+
+@dataclass(frozen=True)
+class CacheScope:
+    """Who an answer was computed for. Entries never cross scopes."""
+
+    tenant: str = "public"
+    role: str = "anonymous"
+
+    @classmethod
+    def from_claims(cls, claims: Mapping[str, object] | None) -> CacheScope:
+        if not claims:
+            return PUBLIC_SCOPE
+        return cls(
+            tenant=str(claims.get("tenant") or "default"),
+            role=str(claims.get("role") or "anonymous"),
+        )
+
+    @property
+    def key(self) -> str:
+        raw = f"{self.tenant}\x00{self.role}".encode()
+        return hashlib.sha256(raw).hexdigest()[:16]
+
+
+PUBLIC_SCOPE = CacheScope()
+
 _NUMBER_RE = re.compile(r"\d+(?:\.\d+)?")
 _CODE_RE = re.compile(r"\b[A-Za-z0-9]+-[A-Za-z0-9-]+\b")
 
@@ -75,13 +111,15 @@ class SemanticCache:
         ttl: int = 3600,
         embed_fn: Callable[[str], list[float]] | None = None,
         similarity_threshold: float = _DEFAULT_SIMILARITY_THRESHOLD,
-        max_candidates: int = _DEFAULT_MAX_CANDIDATES,
+        knn: int = _DEFAULT_KNN,
     ) -> None:
         self.redis = redis_client
         self.ttl = ttl
         self.embed_fn = embed_fn
         self.similarity_threshold = similarity_threshold
-        self.max_candidates = max_candidates
+        self.knn = knn
+        # None = not checked yet; False = Query Engine missing (exact level only).
+        self._vector_ready: bool | None = None
 
     @staticmethod
     def _digest(query: str) -> str:
@@ -95,82 +133,130 @@ class SemanticCache:
         vec = await asyncio.to_thread(self.embed_fn, query)
         return np.asarray(vec, dtype=np.float32)
 
-    async def get(self, query: str) -> dict | None:
-        """Return a cached response for ``query`` or None.
+    async def _ensure_index(self, dim: int) -> bool:
+        """Create the FLAT index once. False when the Query Engine is absent."""
+        if self._vector_ready is not None:
+            return self._vector_ready
+        search = self.redis.ft(_INDEX_NAME)
+        try:
+            await search.info()
+            self._vector_ready = True
+        except ResponseError as exc:
+            if "unknown command" in str(exc).lower():
+                return self._disable_vectors(exc)
+            try:
+                await search.create_index(
+                    [
+                        TagField("tenant"),
+                        TagField("role"),
+                        VectorField(
+                            "v",
+                            "FLAT",
+                            {"TYPE": "FLOAT32", "DIM": dim, "DISTANCE_METRIC": "COSINE"},
+                        ),
+                    ],
+                    definition=IndexDefinition(prefix=[_VEC_PREFIX], index_type=IndexType.HASH),
+                )
+                self._vector_ready = True
+            except ResponseError as create_exc:
+                if "already exists" in str(create_exc).lower():
+                    self._vector_ready = True
+                else:
+                    return self._disable_vectors(create_exc)
+        return bool(self._vector_ready)
 
-        Exact match first, then embedding similarity over cached queries.
+    def _disable_vectors(self, exc: Exception) -> bool:
+        logger.warning(
+            "semantic cache: Redis Query Engine unavailable (%s); "
+            "exact-match caching only. Use Redis 8+ or Redis Stack.",
+            exc,
+        )
+        self._vector_ready = False
+        return False
+
+    async def get(self, query: str, scope: CacheScope = PUBLIC_SCOPE) -> dict | None:
+        """Return a cached response for ``query`` within ``scope``, or None.
+
         Any Redis/embedding failure degrades to a cache miss.
         """
         try:
             digest = self._digest(query)
-            data = await self.redis.get(_RESP_PREFIX + digest)
+            data = await self.redis.get(f"{_RESP_PREFIX}{scope.key}:{digest}")
             if data:
                 return json.loads(data)
-            return await self._semantic_get(query)
+            return await self._semantic_get(query, scope)
         except Exception as exc:
             logger.warning("semantic cache get failed: %s", exc)
             return None
 
-    async def _semantic_get(self, query: str) -> dict | None:
+    async def _semantic_get(self, query: str, scope: CacheScope) -> dict | None:
+        if self._vector_ready is False:
+            return None
         query_vec = await self._embed(query)
-        if query_vec is None:
+        if query_vec is None or not await self._ensure_index(len(query_vec)):
             return None
 
-        best_digest: str | None = None
-        best_score = self.similarity_threshold
-        examined = 0
-        async for vec_key in self.redis.scan_iter(match=_VEC_PREFIX + "*", count=100):
-            if examined >= self.max_candidates:
-                break
-            examined += 1
-            raw = await self.redis.get(vec_key)
-            if not raw:
-                continue
-            payload = json.loads(raw)
-            # New format: {"v": [...], "q": "..."}.  Old bare-list entries have
-            # no stored query to guard against, so they are skipped (safe).
-            if not isinstance(payload, dict):
-                continue
-            cached_query = payload.get("q")
-            cached_vec = np.asarray(payload.get("v"), dtype=np.float32)
-            if cached_vec.shape != query_vec.shape:
-                continue
-            score = float(np.dot(query_vec, cached_vec))
-            if score < best_score:
-                continue
+        knn = (
+            Query(
+                f"(@tenant:{{{escape_tag(scope.tenant)}}} @role:{{{escape_tag(scope.role)}}})"
+                f"=>[KNN {self.knn} @v $vec AS dist]"
+            )
+            .sort_by("dist")
+            .return_fields("q", "digest", "dist")
+            .dialect(2)
+        )
+        result = await self.redis.ft(_INDEX_NAME).search(
+            knn, query_params={"vec": query_vec.tobytes()}
+        )
+        for doc in result.docs:
+            cosine = 1.0 - float(doc.dist)
+            if cosine < self.similarity_threshold:
+                break  # sorted by distance: the rest are further away
+            cached_query = _text(getattr(doc, "q", ""))
             # Lexical guard: a high cosine is not enough — the discriminating
             # tokens (numbers, entity codes) must match, or a parametric query
             # would be answered from a different parameter's cached result.
             if not (cached_query and _tokens_compatible(query, cached_query)):
                 continue
-            best_score = score
-            key = vec_key.decode() if isinstance(vec_key, bytes) else str(vec_key)
-            best_digest = key.removeprefix(_VEC_PREFIX)
-
-        if best_digest is None:
-            return None
-        data = await self.redis.get(_RESP_PREFIX + best_digest)
-        if data:
-            logger.info("semantic cache hit (cosine=%.3f)", best_score)
-            return json.loads(data)
+            data = await self.redis.get(f"{_RESP_PREFIX}{scope.key}:{_text(doc.digest)}")
+            if data:
+                logger.info("semantic cache hit (cosine=%.3f)", cosine)
+                return json.loads(data)
         return None
 
-    async def set(self, query: str, result: dict) -> None:
-        """Cache ``result`` under both the exact digest and the query embedding.
+    async def set(self, query: str, result: dict, scope: CacheScope = PUBLIC_SCOPE) -> None:
+        """Cache ``result`` for ``scope`` under the exact digest and the embedding.
 
-        The raw query is stored alongside the vector so the semantic lookup can
-        apply the lexical guard (numbers / entity codes must match).  Failures
-        are logged and swallowed — caching must never break the chat.
+        Failures are logged and swallowed — caching must never break the chat.
         """
         try:
             digest = self._digest(query)
-            await self.redis.setex(_RESP_PREFIX + digest, self.ttl, json.dumps(result))
+            await self.redis.setex(
+                f"{_RESP_PREFIX}{scope.key}:{digest}", self.ttl, json.dumps(result)
+            )
+            if self._vector_ready is False:
+                return
             query_vec = await self._embed(query)
-            if query_vec is not None:
-                payload = {"v": query_vec.tolist(), "q": query}
-                await self.redis.setex(_VEC_PREFIX + digest, self.ttl, json.dumps(payload))
+            if query_vec is None or not await self._ensure_index(len(query_vec)):
+                return
+            key = f"{_VEC_PREFIX}{scope.key}:{digest}"
+            await self.redis.hset(  # type: ignore[misc]
+                key,
+                mapping={
+                    "v": query_vec.tobytes(),
+                    "q": query,
+                    "digest": digest,
+                    "tenant": scope.tenant,
+                    "role": scope.role,
+                },
+            )
+            await self.redis.expire(key, self.ttl)
         except Exception as exc:
             logger.warning("semantic cache set failed: %s", exc)
+
+
+def _text(value: object) -> str:
+    return value.decode() if isinstance(value, bytes) else str(value)
 
 
 # ---------------------------------------------------------------------------
@@ -194,7 +280,7 @@ def get_semantic_cache() -> SemanticCache:
 
         s = get_settings()
         _CACHE = SemanticCache(
-            redis_client=redis.from_url(s.redis_url),
+            redis_client=redis.from_url(s.redis_url, **s.redis_client_kwargs),
             ttl=s.cache_ttl,
             embed_fn=_production_embed,
         )

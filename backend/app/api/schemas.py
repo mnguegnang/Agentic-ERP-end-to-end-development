@@ -9,7 +9,7 @@ Scope (Pydantic boundary rule):
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 # ---------------------------------------------------------------------------
 # WebSocket message schemas
@@ -21,6 +21,11 @@ class WsMessage(BaseModel):
 
     role: str = Field(default="user", description="Sender role: 'user' | 'assistant'")
     content: str = Field(..., min_length=1, description="Message text content")
+    request_id: str | None = Field(
+        default=None,
+        max_length=64,
+        description="Client-generated id, echoed on the reply and used to stop this request",
+    )
 
 
 class WsResponse(BaseModel):
@@ -37,6 +42,8 @@ class WsResponse(BaseModel):
     decision_id: str | None = None  # UUID for the pending HiTL approval stored in Redis
     kg_subgraph: dict | None = None  # nodes/edges for vis-network graph panel
     error: str | None = None  # error message if orchestrator raised an exception
+    # Diagnostic: numeric grounding check of the synthesized answer (P2).
+    answer_check: dict | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -85,6 +92,21 @@ class SolveMcnfInput(BaseModel):
         ..., min_length=1, description="Commodities to route (source, sink, demand)"
     )
 
+    @model_validator(mode="after")
+    def _check_references(self) -> SolveMcnfInput:
+        known = set(self.nodes)
+        for a in self.arcs:
+            if a.from_node not in known or a.to not in known:
+                raise ValueError(
+                    f"arc {a.from_node}->{a.to} references an unknown node (nodes: {sorted(known)})"
+                )
+        for c in self.commodities:
+            if c.source not in known or c.sink not in known:
+                raise ValueError(f"commodity {c.source}->{c.sink} references an unknown node")
+            if c.source == c.sink:
+                raise ValueError(f"commodity source and sink must differ (both {c.source})")
+        return self
+
 
 # ---------------------------------------------------------------------------
 # Solver input schemas — one per intent, used with structured LLM extraction
@@ -128,6 +150,19 @@ class SolveVrpInput(BaseModel):
     vehicle_capacity: int = Field(..., gt=0, description="Max load per vehicle")
     num_vehicles: int = Field(..., ge=1, description="Fleet size")
 
+    @model_validator(mode="after")
+    def _check_depot_and_ids(self) -> SolveVrpInput:
+        if self.depot >= len(self.locations):
+            raise ValueError(
+                f"depot index {self.depot} is out of range for {len(self.locations)} locations"
+            )
+        if self.locations[self.depot].demand != 0:
+            raise ValueError("the depot must have demand 0")
+        ids = [loc.id for loc in self.locations]
+        if len(set(ids)) != len(ids):
+            raise ValueError("location ids must be unique")
+        return self
+
 
 class RobustSupplier(BaseModel):
     cost_mean: float = Field(..., ge=0, description="Nominal unit cost")
@@ -157,6 +192,31 @@ class SolveMeioInput(BaseModel):
 
     stages: list[MeioStage] = Field(..., min_length=1)
     service_level: float = Field(default=0.95, gt=0, lt=1, description="Target fill rate")
+
+    @model_validator(mode="after")
+    def _check_predecessors_form_a_dag(self) -> SolveMeioInput:
+        n = len(self.stages)
+        for i, stage in enumerate(self.stages):
+            for p in stage.predecessors:
+                if p == i:
+                    raise ValueError(f"stage {i} lists itself as a predecessor")
+                if not 0 <= p < n:
+                    raise ValueError(f"stage {i} predecessor {p} is out of range (0..{n - 1})")
+        state = [0] * n  # 0 unvisited, 1 on stack, 2 done
+
+        def visit(i: int) -> None:
+            state[i] = 1
+            for p in self.stages[i].predecessors:
+                if state[p] == 1:
+                    raise ValueError(f"stage predecessors contain a cycle through stage {p}")
+                if state[p] == 0:
+                    visit(p)
+            state[i] = 2
+
+        for i in range(n):
+            if state[i] == 0:
+                visit(i)
+        return self
 
 
 class AnalyzeBullwhipInput(BaseModel):
@@ -189,6 +249,16 @@ class SolveDisruptionInput(BaseModel):
     alt_suppliers: list[DisruptionSupplier] = Field(..., min_length=1)
     demands: list[DisruptionDemand] = Field(..., min_length=1)
 
+    @model_validator(mode="after")
+    def _check_demands_are_affected(self) -> SolveDisruptionInput:
+        affected = set(self.affected_components)
+        stray = sorted({d.component for d in self.demands} - affected)
+        if stray:
+            raise ValueError(
+                f"demand for {stray} is not for an affected component {sorted(affected)}"
+            )
+        return self
+
 
 # ---------------------------------------------------------------------------
 # Stage 4: Structured LLM output schemas (Blueprint §4.2, §4.5)
@@ -207,6 +277,9 @@ VALID_INTENTS: frozenset[str] = frozenset(
         "robust_allocate",
         "contract_query",
         "multi_step",
+        # Questions about the assistant itself (what it can do, example
+        # questions), greetings, and requests unrelated to supply chain / ERP.
+        "out_of_scope_or_help",
     }
 )
 
@@ -222,7 +295,7 @@ class IntentClassification(BaseModel):
         description=(
             "One of: kg_query, mcnf_solve, disruption_resource, meio_optimize, "
             "bullwhip_analyze, jsp_schedule, vrp_route, robust_allocate, "
-            "contract_query, multi_step"
+            "contract_query, multi_step, out_of_scope_or_help"
         ),
     )
     intent_confidence: float = Field(..., ge=0.0, le=1.0, description="Confidence score 0.0–1.0")

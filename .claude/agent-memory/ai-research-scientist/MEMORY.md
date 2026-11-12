@@ -1,0 +1,7 @@
+- [Graph and RDF lecture research base](research-graph-rdf-sparql.md) — vetted sources, locators and URLs for property graphs, RDF/SPARQL, enterprise ontology, SAP graph engines
+- [Lecture artifact status](lecture-status-graph-rdf.md) — neo4j_lecture/ LaTeX build, structure, compile procedure
+- [User profile](user-profile.md) — who Gabin-Maxime is and how to pitch technical material to him
+- [Citation and factuality expectations](feedback-citation-rigor.md) — exact locators, source links, and a post-write factuality audit are required
+- [Prior research cycle in this repo](project-prior-research-cycle.md) — the Agentic Decision Intelligence artifacts that already exist
+- [System design interview lecture](project-system-design-lecture.md) — v2 textbook lecture + Excalidraw drills for 16 Nov SAP interview; open code defects
+- [Lecture register](feedback-lecture-register.md) — formal, third-person, teach principles first; project only as illustration

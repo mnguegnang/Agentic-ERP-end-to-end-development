@@ -12,40 +12,59 @@ from mcp.server.fastmcp import FastMCP
 
 from app.kg.client import execute_read
 from app.kg.queries import QUERIES
+from app.kg.schema import (
+    ENTITY_INDEX,
+    MAX_TRAVERSAL_DEPTH,
+    active_relation_types,
+    escape_lucene,
+    validate_depth,
+)
 
 logger = logging.getLogger(__name__)
 
 mcp = FastMCP("mcp-knowledge-graph")
-
-# Allowed relation types — same whitelist as kg_agent.py
-_ALLOWED_RELATIONS = {
-    "PROVIDES",
-    "SUPPLIED_BY",
-    "USED_IN",
-    "STORED_AT",
-    "SHIPS_TO",
-    "ALTERNATIVE_FOR",
-    "MANAGED_BY",
-    "DISRUPTS",
-}
 
 
 @mcp.tool()
 async def traverse_supply_network(
     seed_entity: str,
     relation_path: list[str],
-    max_depth: int = 4,
+    max_depth: int = MAX_TRAVERSAL_DEPTH,
 ) -> dict:
-    """Traverse the Neo4j supply-chain KG from a seed entity."""
-    safe_path = [r for r in relation_path if r in _ALLOWED_RELATIONS] or ["PROVIDES"]
+    """Traverse the Neo4j supply-chain KG from a seed entity.
+
+    ``max_depth`` must be an integer in 1..4. ``relation_path`` is filtered to
+    the relation types the graph has (app.kg.schema).
+    """
+    try:
+        depth = validate_depth(max_depth)
+    except ValueError as exc:
+        return {"error": str(exc), "nodes": [], "edges": [], "paths": []}
+    allowed = active_relation_types()
+    safe_path = [r for r in relation_path if r in allowed] or ["PROVIDES"]
+    candidates = await execute_read(
+        QUERIES["resolve_entity"],
+        index=ENTITY_INDEX,
+        lucene=escape_lucene(seed_entity.strip()),
+        term=seed_entity,
+        limit=5,
+    ) or await execute_read(QUERIES["resolve_entity_fallback"], term=seed_entity, limit=5)
+    if not candidates:
+        return {"error": f"no node matches {seed_entity!r}", "nodes": [], "edges": [], "paths": []}
     rows = await execute_read(
         QUERIES["traverse_supply_network"],
-        seed_id=seed_entity,
-        max_depth=max_depth,
+        seed_element_id=candidates[0]["element_id"],
+        max_depth=depth,
         allowed_relations=safe_path,
         limit=50,
     )
-    return {"nodes": rows, "edges": [], "paths": []}
+    return {
+        "seed": candidates[0],
+        "seed_candidates": candidates,
+        "nodes": [],
+        "edges": [],
+        "paths": rows,
+    }
 
 
 @mcp.tool()

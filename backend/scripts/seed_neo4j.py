@@ -19,6 +19,7 @@ import asyncio
 import logging
 
 from app.config import get_settings
+from app.kg.queries import SCHEMA_STATEMENTS
 from neo4j import AsyncGraphDatabase
 
 from backend.scripts.seed_adventureworks import (
@@ -45,6 +46,8 @@ _CONSTRAINTS = [
     "CREATE CONSTRAINT wc_id IF NOT EXISTS FOR (w:WorkCenter) REQUIRE w.id IS UNIQUE",
     "CREATE CONSTRAINT dc_id IF NOT EXISTS FOR (d:DistributionCenter) REQUIRE d.id IS UNIQUE",
     "CREATE CONSTRAINT contract_id IF NOT EXISTS FOR (x:Contract) REQUIRE x.id IS UNIQUE",
+    # Ranked entity resolution (app.kg.schema.ENTITY_INDEX).
+    SCHEMA_STATEMENTS["entity_index"],
 ]
 
 

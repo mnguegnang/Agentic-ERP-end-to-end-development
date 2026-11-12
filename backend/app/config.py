@@ -155,6 +155,10 @@ class Settings(BaseSettings):
     langchain_project: str = Field(default="agentic-erp-supply-chain")
     langchain_tracing_v2: str = Field(default="false")
 
+    # -- MLflow (opt-in: empty URI disables tracing and eval-run logging) ---
+    mlflow_tracking_uri: str = Field(default="")
+    mlflow_experiment_name: str = Field(default="agentic-erp-copilot")
+
     # -- JWT ---------------------------------------------------------------
     jwt_secret_key: str = Field(default="changeme_replace_with_64_char_hex")
     jwt_algorithm: str = Field(default="HS256")
@@ -197,6 +201,53 @@ class Settings(BaseSettings):
     @property
     def fallback_llm_model(self) -> str:
         return self._yaml["llm"]["fallback_model"]
+
+    @property
+    def llm_structured_output_method(self) -> str:
+        return str(self._yaml["llm"].get("structured_output_method", "function_calling"))
+
+    def _timeout(self, key: str, default: float) -> float:
+        return float((self._yaml.get("timeouts") or {}).get(key, default))
+
+    @property
+    def llm_timeout_s(self) -> float:
+        return self._timeout("llm_seconds", 30)
+
+    @property
+    def llm_max_retries(self) -> int:
+        return int(self._timeout("llm_max_retries", 1))
+
+    @property
+    def llm_request_kwargs(self) -> dict:
+        """Timeout and retry budget for every ChatOpenAI client (``**`` it in)."""
+        return {"timeout": self.llm_timeout_s, "max_retries": self.llm_max_retries}
+
+    @property
+    def redis_connect_timeout_s(self) -> float:
+        return self._timeout("redis_connect_seconds", 2)
+
+    @property
+    def redis_socket_timeout_s(self) -> float:
+        return self._timeout("redis_socket_seconds", 5)
+
+    @property
+    def redis_client_kwargs(self) -> dict:
+        return {
+            "socket_connect_timeout": self.redis_connect_timeout_s,
+            "socket_timeout": self.redis_socket_timeout_s,
+        }
+
+    @property
+    def neo4j_connection_timeout_s(self) -> float:
+        return self._timeout("neo4j_connection_seconds", 5)
+
+    @property
+    def neo4j_acquisition_timeout_s(self) -> float:
+        return self._timeout("neo4j_acquisition_seconds", 10)
+
+    @property
+    def chat_request_timeout_s(self) -> float:
+        return self._timeout("chat_request_seconds", 120)
 
     @property
     def intent_confidence_threshold(self) -> float:

@@ -89,6 +89,7 @@ jobs:
       NEO4J_USER: neo4j
       NEO4J_PASSWORD: test_password_12345
       REDIS_URL: redis://localhost:6379/0
+      REDIS_QE_URL: redis://localhost:6379/0  # runs test_semantic_cache_redis.py
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       LLM_MODEL: gpt-4o
       LLM_BASE_URL: https://models.inference.ai.azure.com
@@ -126,7 +127,7 @@ jobs:
           --health-retries 12
 
       redis:
-        image: redis:7-alpine
+        image: redis:8.2-alpine  # Query Engine for the semantic cache index
         ports:
           - 6379:6379
         options: >-

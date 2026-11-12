@@ -58,6 +58,7 @@ def make_fallback_llm(max_tokens: int) -> ChatAnthropic | None:
             anthropic_api_key=s.anthropic_api_key,  # type: ignore[arg-type]
             temperature=0.0,
             max_tokens=max_tokens,  # type: ignore[call-arg]
+            **s.llm_request_kwargs,
         )
     except Exception as exc:
         logger.debug("Fallback LLM unavailable (%s); primary result stands as-is", exc)

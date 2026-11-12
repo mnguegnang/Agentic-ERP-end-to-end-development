@@ -1,3 +1,8 @@
+import asyncio
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
@@ -5,6 +10,30 @@ from fastapi.responses import RedirectResponse
 from app.api.routes_approve import router as approve_router
 from app.api.routes_chat import router as chat_router
 from app.api.routes_health import router as health_router
+from app.kg.client import init_kg_schema
+from app.mlflow_tracking import init_mlflow_tracing
+
+logger = logging.getLogger(__name__)
+
+
+def _log_mlflow_init_failure(task: asyncio.Task[bool]) -> None:
+    if not task.cancelled() and task.exception() is not None:
+        logger.warning("MLflow tracing could not be enabled: %s", task.exception())
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    # Opt-in (MLFLOW_TRACKING_URI). Runs off the event loop and is not awaited,
+    # so a slow or absent tracking server never delays or blocks startup.
+    mlflow_init = asyncio.create_task(asyncio.to_thread(init_mlflow_tracing))
+    mlflow_init.add_done_callback(_log_mlflow_init_failure)
+    # KG schema sync (entity index + live relation types): also not awaited, so
+    # an unreachable Neo4j cannot delay start-up; the static whitelist applies
+    # until it finishes.
+    kg_init = asyncio.create_task(init_kg_schema())
+    yield
+    kg_init.cancel()
+
 
 app = FastAPI(
     title="Agentic ERP Supply Chain Copilot",
@@ -12,6 +41,7 @@ app = FastAPI(
         "Multi-agent LLM + deterministic OR solvers for supply-chain decision intelligence."
     ),
     version="0.1.0",
+    lifespan=lifespan,
 )
 
 app.add_middleware(

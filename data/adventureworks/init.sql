@@ -127,7 +127,10 @@ CREATE TABLE IF NOT EXISTS supply_chain.contract_embeddings (
     contract_id  INT          REFERENCES supply_chain.contracts(contract_id),
     chunk_index  INT          NOT NULL,
     chunk_text   TEXT         NOT NULL,
-    embedding    vector(1024)
+    embedding    vector(1024),
+    -- LLM-written retrieval context (contextual retrieval); NULL until
+    -- `seed_contracts --contextualize` runs. Indexed, never shown to users.
+    context_prefix TEXT
 );
 
 -- IVFFlat cosine index (lists=100 is appropriate for ~100 K vectors)

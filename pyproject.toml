@@ -58,6 +58,7 @@ dependencies = [
     "opentelemetry-api==1.29.0",
     "opentelemetry-sdk==1.29.0",
     "opentelemetry-instrumentation-fastapi==0.50b0",
+    "mlflow>=3.18.0",
 ]
 
 [project.optional-dependencies]

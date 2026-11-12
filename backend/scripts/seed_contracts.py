@@ -11,10 +11,17 @@ on first run). Embedding on CPU takes ~3-5 min for 20 contracts.
 
 Usage:
     python -m backend.scripts.seed_contracts
+    python -m backend.scripts.seed_contracts --contextualize   # P7a, see below
+
+--contextualize adds an LLM-written retrieval context to every chunk that has
+none and re-embeds it (contextual retrieval). It SPENDS 1 LLM call per chunk
+and works on an already-seeded database. Measure CRAG Recall@5 before and
+after (tests/integration/test_crag_recall.py): keep it only if recall improves.
 """
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import logging
 import uuid
@@ -378,7 +385,7 @@ Date: {effective_date}
 # ---------------------------------------------------------------------------
 
 
-async def main() -> None:
+async def main(contextualize: bool = False) -> None:
     """Generate contract texts, chunk, embed (BGE), and insert into pgvector."""
     settings = get_settings()
     dsn = settings.database_url.replace("postgresql+asyncpg://", "postgresql://")
@@ -386,116 +393,140 @@ async def main() -> None:
     logger.info("Connecting to PostgreSQL…")
     conn: asyncpg.Connection = await asyncpg.connect(dsn)
     await register_vector(conn)
+    # Databases created before contextual retrieval lack the column.
+    await conn.execute(
+        "ALTER TABLE supply_chain.contract_embeddings ADD COLUMN IF NOT EXISTS context_prefix TEXT"
+    )
 
     try:
-        # Fetch contract records seeded by seed_adventureworks.py
-        rows = await conn.fetch("""
-            SELECT c.contract_id, c.contract_pdf_path, c.effective_date, c.expiry_date,
-                   v.name AS supplier_name, v.account_number
-            FROM supply_chain.contracts c
-            JOIN purchasing.vendor v ON v.business_entity_id = c.supplier_id
-            ORDER BY c.contract_id
-            """)
-        if not rows:
-            raise RuntimeError(
-                "No contracts found in supply_chain.contracts. " "Run seed_adventureworks.py first."
-            )
+        await _seed(conn)
+        if contextualize:
+            from app.agents.llm_fallback import with_quota_fallback
+            from app.agents.orchestrator import _make_llm
+            from app.rag.contextualizer import contextualize_existing
+            from app.rag.retriever import invalidate_bm25_cache
 
-        logger.info("Found %d contracts to process.", len(rows))
-        _CONTRACTS_DIR.mkdir(parents=True, exist_ok=True)
-
-        all_chunks: list[tuple[int, int, str]] = []  # (contract_id, chunk_index, text)
-
-        # Step 1: generate text files and collect chunks
-        for row in rows:
-            cid: int = row["contract_id"]
-            txt_path = Path(row["contract_pdf_path"])
-            eff = str(row["effective_date"])
-            exp = str(row["expiry_date"])
-
-            # Check if already embedded
-            existing = await conn.fetchval(
-                "SELECT COUNT(*) FROM supply_chain.contract_embeddings WHERE contract_id = $1",
-                cid,
-            )
-            if existing > 0:
-                logger.info(
-                    "Contract %d already embedded (%d chunks) — skipping.",
-                    cid,
-                    existing,
-                )
-                continue
-
-            # Generate contract text
-            text = _generate_contract_text(
-                contract_id=cid,
-                supplier_name=row["supplier_name"],
-                effective_date=eff,
-                expiry_date=exp,
-                account_number=row["account_number"],
-            )
-
-            # Write text file
-            txt_path.write_text(text, encoding="utf-8")
-            logger.debug("Wrote %s (%d chars)", txt_path.name, len(text))
-
-            # Chunk
-            chunks = chunk_text(text)
-            for idx, chunk in enumerate(chunks):
-                all_chunks.append((cid, idx, chunk))
-
-        if not all_chunks:
-            logger.info("All contracts already embedded. Nothing to do.")
-            return
-
-        # Step 2: batch embed  (BGE downloads ~1.3 GB on first run)
-        logger.info(
-            "Embedding %d chunks via BGE-large-en-v1.5 (CPU — this may take a few minutes)…",
-            len(all_chunks),
-        )
-        texts = [c[2] for c in all_chunks]
-        vectors = embed_batch(texts)  # list[list[float]], each 1024-dim
-        logger.info("Embedding complete.")
-
-        # Step 3: insert into supply_chain.contract_embeddings
-        logger.info("Inserting %d chunk embeddings into pgvector…", len(all_chunks))
-        first_chunk_ids: dict[int, uuid.UUID] = {}  # contract_id → first chunk UUID
-
-        for (cid, chunk_idx, chunk_text_), vector in zip(all_chunks, vectors):
-            chunk_uuid = uuid.uuid4()
-            await conn.execute(
-                """
-                INSERT INTO supply_chain.contract_embeddings
-                    (id, contract_id, chunk_index, chunk_text, embedding)
-                VALUES ($1, $2, $3, $4, $5)
-                """,
-                chunk_uuid,
-                cid,
-                chunk_idx,
-                chunk_text_,
-                np.array(vector, dtype=np.float32),
-            )
-            if chunk_idx == 0:
-                first_chunk_ids[cid] = chunk_uuid
-
-        # Step 4: update contract.embedding_id with first chunk UUID
-        for cid, first_uuid in first_chunk_ids.items():
-            await conn.execute(
-                "UPDATE supply_chain.contracts SET embedding_id = $1 WHERE contract_id = $2",
-                first_uuid,
-                cid,
-            )
-
-        logger.info(
-            "✅ Contracts seeded — %d contracts, %d chunks embedded.",
-            len(first_chunk_ids),
-            len(all_chunks),
-        )
-
+            llm = with_quota_fallback(_make_llm(max_tokens=200), max_tokens=200)
+            n = await contextualize_existing(conn, llm, embed_batch)
+            invalidate_bm25_cache()
+            logger.info("✅ Contextual retrieval: %d chunks contextualized and re-embedded.", n)
     finally:
         await conn.close()
 
 
+async def _seed(conn: asyncpg.Connection) -> None:
+    """Steps 1-4: generate, chunk, embed and insert contracts not yet embedded."""
+    # Fetch contract records seeded by seed_adventureworks.py
+    rows = await conn.fetch("""
+        SELECT c.contract_id, c.contract_pdf_path, c.effective_date, c.expiry_date,
+               v.name AS supplier_name, v.account_number
+        FROM supply_chain.contracts c
+        JOIN purchasing.vendor v ON v.business_entity_id = c.supplier_id
+        ORDER BY c.contract_id
+        """)
+    if not rows:
+        raise RuntimeError(
+            "No contracts found in supply_chain.contracts. " "Run seed_adventureworks.py first."
+        )
+
+    logger.info("Found %d contracts to process.", len(rows))
+    _CONTRACTS_DIR.mkdir(parents=True, exist_ok=True)
+
+    all_chunks: list[tuple[int, int, str]] = []  # (contract_id, chunk_index, text)
+
+    # Step 1: generate text files and collect chunks
+    for row in rows:
+        cid: int = row["contract_id"]
+        txt_path = Path(row["contract_pdf_path"])
+        eff = str(row["effective_date"])
+        exp = str(row["expiry_date"])
+
+        # Check if already embedded
+        existing = await conn.fetchval(
+            "SELECT COUNT(*) FROM supply_chain.contract_embeddings WHERE contract_id = $1",
+            cid,
+        )
+        if existing > 0:
+            logger.info(
+                "Contract %d already embedded (%d chunks) — skipping.",
+                cid,
+                existing,
+            )
+            continue
+
+        # Generate contract text
+        text = _generate_contract_text(
+            contract_id=cid,
+            supplier_name=row["supplier_name"],
+            effective_date=eff,
+            expiry_date=exp,
+            account_number=row["account_number"],
+        )
+
+        # Write text file
+        txt_path.write_text(text, encoding="utf-8")
+        logger.debug("Wrote %s (%d chars)", txt_path.name, len(text))
+
+        # Chunk
+        chunks = chunk_text(text)
+        for idx, chunk in enumerate(chunks):
+            all_chunks.append((cid, idx, chunk))
+
+    if not all_chunks:
+        logger.info("All contracts already embedded. Nothing to do.")
+        return
+
+    # Step 2: batch embed  (BGE downloads ~1.3 GB on first run)
+    logger.info(
+        "Embedding %d chunks via BGE-large-en-v1.5 (CPU — this may take a few minutes)…",
+        len(all_chunks),
+    )
+    texts = [c[2] for c in all_chunks]
+    vectors = embed_batch(texts)  # list[list[float]], each 1024-dim
+    logger.info("Embedding complete.")
+
+    # Step 3: insert into supply_chain.contract_embeddings
+    logger.info("Inserting %d chunk embeddings into pgvector…", len(all_chunks))
+    first_chunk_ids: dict[int, uuid.UUID] = {}  # contract_id → first chunk UUID
+
+    for (cid, chunk_idx, chunk_text_), vector in zip(all_chunks, vectors):
+        chunk_uuid = uuid.uuid4()
+        await conn.execute(
+            """
+            INSERT INTO supply_chain.contract_embeddings
+                (id, contract_id, chunk_index, chunk_text, embedding)
+            VALUES ($1, $2, $3, $4, $5)
+            """,
+            chunk_uuid,
+            cid,
+            chunk_idx,
+            chunk_text_,
+            np.array(vector, dtype=np.float32),
+        )
+        if chunk_idx == 0:
+            first_chunk_ids[cid] = chunk_uuid
+
+    # Step 4: update contract.embedding_id with first chunk UUID
+    for cid, first_uuid in first_chunk_ids.items():
+        await conn.execute(
+            "UPDATE supply_chain.contracts SET embedding_id = $1 WHERE contract_id = $2",
+            first_uuid,
+            cid,
+        )
+
+    logger.info(
+        "✅ Contracts seeded — %d contracts, %d chunks embedded.",
+        len(first_chunk_ids),
+        len(all_chunks),
+    )
+
+
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s — %(message)s")
-    asyncio.run(main())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--contextualize",
+        action="store_true",
+        help="add LLM retrieval context to every chunk (1 LLM call per chunk)",
+    )
+    asyncio.run(main(contextualize=parser.parse_args().contextualize))

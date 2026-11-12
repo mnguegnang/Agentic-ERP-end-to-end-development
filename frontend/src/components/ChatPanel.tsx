@@ -3,6 +3,8 @@ import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import {
   Send,
+  Square,
+  MessageSquarePlus,
   Wifi,
   WifiOff,
   RefreshCw,
@@ -36,6 +38,7 @@ const INTENT_META: Record<string, { label: string; color: string }> = {
   kg_query: { label: 'KG QUERY', color: 'bg-purple-500/20 text-purple-300 border-purple-500/30' },
   contract_query: { label: 'CONTRACT', color: 'bg-amber-500/20 text-amber-300 border-amber-500/30' },
   multi_step: { label: 'MULTI-STEP', color: 'bg-pink-500/20 text-pink-300 border-pink-500/30' },
+  out_of_scope_or_help: { label: 'HELP', color: 'bg-sky-500/20 text-sky-300 border-sky-500/30' },
   unclear: { label: 'UNCLEAR', color: 'bg-slate-500/20 text-slate-400 border-slate-500/30' },
 }
 
@@ -256,7 +259,10 @@ const MessageBubble: React.FC<MessageBubbleProps> = ({ msg, onApprove, isDark = 
       <div className="flex items-end justify-end gap-2 px-4 py-1">
         <div className="flex flex-col items-end gap-1 min-w-0">
           <div className="msg-bubble-user whitespace-pre-wrap break-words">{msg.content}</div>
-          <span className={`text-[10px] pr-1 ${isDark ? 'text-slate-600' : 'text-slate-400'}`}>{timeStr}</span>
+          <span className={`text-[10px] pr-1 ${isDark ? 'text-slate-600' : 'text-slate-400'}`}>
+            {msg.stopped && <span className={isDark ? 'text-amber-400/80' : 'text-amber-600'}>Stopped · </span>}
+            {timeStr}
+          </span>
         </div>
         <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-blue-600/20 border border-blue-500/30">
           <User size={13} className="text-blue-400" />
@@ -372,6 +378,8 @@ interface ChatPanelProps {
   isLoading: boolean
   connectionState: ConnectionState
   onSend: (text: string) => void
+  onStop: () => void
+  onNewChat: () => void
   onApprove: (msgId: string, approved: boolean, password: string) => Promise<boolean>
   onReconnect: () => void
   isDark: boolean
@@ -383,6 +391,8 @@ const ChatPanel: React.FC<ChatPanelProps> = ({
   isLoading,
   connectionState,
   onSend,
+  onStop,
+  onNewChat,
   onApprove,
   onReconnect,
   isDark,
@@ -414,6 +424,14 @@ const ChatPanel: React.FC<ChatPanelProps> = ({
     setInput('')
     textareaRef.current?.focus()
   }, [input, canSend, onSend])
+
+  // Esc stops the in-flight request from anywhere in the page
+  useEffect(() => {
+    if (!isLoading) return
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onStop() }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [isLoading, onStop])
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -466,6 +484,18 @@ const ChatPanel: React.FC<ChatPanelProps> = ({
           <ConnectionPill state={connectionState} onReconnect={onReconnect} />
           {messages.length > 0 && (
             <>
+              <button
+                onClick={() => { setShowSearch(false); setSearchQuery(''); onNewChat() }}
+                title="Start a new conversation (clears this one)"
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10px] font-medium normal-case tracking-normal transition-colors ${
+                  isDark
+                    ? 'border-slate-600/60 text-slate-300 hover:border-blue-400/60 hover:text-blue-300'
+                    : 'border-slate-300 text-slate-600 hover:border-blue-500 hover:text-blue-600'
+                }`}
+              >
+                <MessageSquarePlus size={11} />
+                New chat
+              </button>
               <button
                 onClick={() => setShowSearch((v) => !v)}
                 title="Search messages"
@@ -557,19 +587,31 @@ const ChatPanel: React.FC<ChatPanelProps> = ({
             onKeyDown={handleKeyDown}
             disabled={connectionState !== 'connected'}
           />
-          <button
-            className="send-btn shrink-0"
-            onClick={handleSend}
-            disabled={!canSend}
-            aria-label="Send message"
-          >
-            <Send size={15} className="text-white" />
-          </button>
+          {isLoading ? (
+            <button
+              className="send-btn shrink-0 !bg-red-600 hover:!bg-red-500 active:!bg-red-700"
+              onClick={onStop}
+              aria-label="Stop this request"
+              title="Stop this request"
+            >
+              <Square size={15} className="text-white fill-white" />
+            </button>
+          ) : (
+            <button
+              className="send-btn shrink-0"
+              onClick={handleSend}
+              disabled={!canSend}
+              aria-label="Send message"
+            >
+              <Send size={15} className="text-white" />
+            </button>
+          )}
         </div>
         <p className={`text-[10px] mt-1.5 pl-1 ${isDark ? 'text-slate-600' : 'text-slate-400'}`}>
           Press <kbd className={`rounded px-1 py-0.5 ${isDark ? 'bg-slate-700 text-slate-400' : 'bg-slate-200 text-slate-600'}`}>Enter</kbd> to
           send · <kbd className={`rounded px-1 py-0.5 ${isDark ? 'bg-slate-700 text-slate-400' : 'bg-slate-200 text-slate-600'}`}>Shift+Enter</kbd>{' '}
           for new line
+          {isLoading && <> · <kbd className={`rounded px-1 py-0.5 ${isDark ? 'bg-slate-700 text-slate-400' : 'bg-slate-200 text-slate-600'}`}>Esc</kbd> to stop</>}
         </p>
       </div>
     </div>

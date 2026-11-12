@@ -22,6 +22,27 @@ llm:
   # .env; if unset, the fallback is a no-op and the original 429 propagates.
   fallback_provider: "anthropic"
   fallback_model: "claude-haiku-4-5-20251001"
+  # How structured outputs (intent, solver parameters) are requested:
+  #   function_calling — current default, the schema is a tool definition
+  #   json_schema      — OpenAI Structured Outputs with strict=True (constrained
+  #                      decoding). Not yet verified on the GitHub Models
+  #                      endpoint: run the live smoke test before switching
+  #                      (backend/tests/integration/test_structured_output_live.py).
+  structured_output_method: "function_calling"
+
+# Bounded waits on every dependency. Without them a dead network turns into
+# minutes of silence: redis-py 5.2.1 has no connect timeout by default, the
+# Neo4j driver waits 30 s per connection attempt, and the openai SDK waits
+# up to 600 s per request with 2 retries.
+timeouts:
+  llm_seconds: 30
+  llm_max_retries: 1
+  redis_connect_seconds: 2
+  redis_socket_seconds: 5
+  neo4j_connection_seconds: 5
+  neo4j_acquisition_seconds: 10
+  # Whole chat request (all nodes). Past it the user gets a clear message.
+  chat_request_seconds: 120
 
 agent:
   intent_confidence_threshold: 0.7     # below this → ask clarification

@@ -65,7 +65,11 @@ _REDIS: aioredis.Redis | None = None  # type: ignore[type-arg]
 def _get_redis() -> aioredis.Redis:  # type: ignore[type-arg]
     global _REDIS
     if _REDIS is None:
-        _REDIS = aioredis.from_url(get_settings().redis_url, decode_responses=True)
+        _REDIS = aioredis.from_url(
+            get_settings().redis_url,
+            decode_responses=True,
+            **get_settings().redis_client_kwargs,
+        )
     return _REDIS
 
 

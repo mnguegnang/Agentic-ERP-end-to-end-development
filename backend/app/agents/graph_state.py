@@ -26,3 +26,5 @@ class AgentState(TypedDict):
     approval_status: str | None  # "approved" | "rejected" | None (set on graph resume)
     final_response: str | None  # synthesized final answer for user (Stage 4)
     error: str | None
+    classifier_degraded: bool  # LLM classifier failed; keyword fallback was used
+    answer_check: dict | None  # numeric grounding check of the synthesized answer
