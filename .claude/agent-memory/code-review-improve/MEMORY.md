@@ -1,4 +1,0 @@
-- [User preferences](user-preferences.md) — Test-First, never spend LLM quota unasked, factuality first, uv into agentic-erp-dev
-- [Defect patterns](defect-patterns.md) — tests passing via mocked failures, vacuous BM25 tests, gitleaks/pip-audit CLI traps, MLflow inline tracer, Neo4j $query clash, VPN DNS
-- [Baseline](baseline.md) — 440 → 532 passing on 2026-11-12, with the reproducing command
-- [Review summary](review-summary.md) — 2026-11-12 sessions: outcomes and open items (DSPy recompile, live checks, cache token)

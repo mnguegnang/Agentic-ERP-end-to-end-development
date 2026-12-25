@@ -1,0 +1,7 @@
+# MLflow tracking server (MLflow blueprint WP1).
+# -full = mlflow[extras,azure,db,gateway,genai,auth]: Postgres driver, cost tracking,
+# AI Gateway, basic auth. `redis` is added for the gateway's shared budget tracker
+# (MLFLOW_GATEWAY_BUDGET_REDIS_URL, WP10); no -full extra installs it.
+FROM ghcr.io/mlflow/mlflow:v3.18.0-full
+RUN pip install --no-cache-dir redis==5.2.1 \
+ && python -c "import psycopg2, redis"

@@ -1,5 +1,10 @@
 FROM python:3.11-slim AS base
 
+# Code version for MLflow LoggedModel tracking; the image has no .git (WP6).
+# Build with: GIT_SHA=$(git rev-parse --short HEAD) docker compose build api
+ARG GIT_SHA=unknown
+ENV APP_GIT_SHA=${GIT_SHA}
+
 WORKDIR /app
 
 # Install system deps needed by psycopg2-binary and sentence-transformers

@@ -8,10 +8,14 @@ services:
       POSTGRES_DB: adventureworks
       POSTGRES_USER: aw_user
       POSTGRES_PASSWORD: ${PG_PASSWORD}
-    ports: ["5432:5432"]
+      # Read only by 02-mlflow-db.sh, on an empty volume (MLflow blueprint WP1).
+      MLFLOW_DB_PASSWORD: ${MLFLOW_DB_PASSWORD:-}
+    # Data stores listen on this computer only; containers use the internal network.
+    ports: ["127.0.0.1:5432:5432"]
     volumes:
       - pg_data:/var/lib/postgresql/data
       - ../data/adventureworks/init.sql:/docker-entrypoint-initdb.d/01-init.sql
+      - ../data/mlflow/02-mlflow-db.sh:/docker-entrypoint-initdb.d/02-mlflow-db.sh:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U aw_user -d adventureworks"]
       interval: 10s
@@ -23,8 +27,8 @@ services:
     environment:
       NEO4J_AUTH: neo4j/${NEO4J_PASSWORD}
     ports:
-      - "7474:7474"
-      - "7687:7687"
+      - "127.0.0.1:7474:7474"
+      - "127.0.0.1:7687:7687"
     volumes:
       - neo4j_data:/data
     healthcheck:
@@ -37,17 +41,24 @@ services:
     # Redis 8 Open Source bundles the Query Engine (FT.*) that the semantic
     # cache's FLAT vector index needs; 7.4 rejects FT.* as unknown commands.
     image: redis:8.2-alpine
-    ports: ["6379:6379"]
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?set it in .env}", "--appendonly", "yes"]
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD}
+    ports: ["127.0.0.1:6379:6379"]
+    volumes: ["redis_data:/data"]
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
       interval: 10s
       timeout: 5s
       retries: 5
+
 
   api:
     build:
       context: ../backend
       dockerfile: ../docker/Dockerfile.api
+      args:
+        GIT_SHA: ${GIT_SHA:-unknown}
     ports: ["8000:8000"]
     volumes:
       - ../config.yaml:/config.yaml:ro
@@ -59,33 +70,72 @@ services:
       DATABASE_URL: postgresql+asyncpg://aw_user:${PG_PASSWORD}@postgres:5432/adventureworks
       NEO4J_URI: bolt://neo4j:7687
       NEO4J_PASSWORD: ${NEO4J_PASSWORD}
-      REDIS_URL: redis://redis:6379
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?set it in .env}
+      APP_USERS: ${APP_USERS:-}
+
       MLFLOW_TRACKING_URI: http://mlflow:5000
+      # Non-admin MLflow user for the API.
+      MLFLOW_TRACKING_USERNAME: ${MLFLOW_TRACKING_USERNAME:-}
+      MLFLOW_TRACKING_PASSWORD: ${MLFLOW_TRACKING_PASSWORD:-}
+      # Production tracing (MLflow blueprint WP5); same defaults as config.yaml.
+      MLFLOW_ENABLE_ASYNC_TRACE_LOGGING: "true"
+      MLFLOW_ASYNC_TRACE_LOGGING_MAX_WORKERS: "4"
+      MLFLOW_ASYNC_TRACE_LOGGING_MAX_QUEUE_SIZE: "1000"
+      MLFLOW_TRACE_SAMPLING_RATIO: "1.0"
+      MLFLOW_HTTP_REQUEST_MAX_RETRIES: "2"
+      MLFLOW_HTTP_REQUEST_TIMEOUT: "5"
       GITHUB_TOKEN: ${GITHUB_TOKEN}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
       MANAGER_APPROVAL_PASSWORD: ${MANAGER_APPROVAL_PASSWORD}
-      LANGCHAIN_TRACING_V2: "true"
+      # LangSmith off by default: MLflow is the tracer (MLflow blueprint F11, D2).
+      LANGCHAIN_TRACING_V2: "false"
       LANGCHAIN_API_KEY: ${LANGSMITH_API_KEY}
     depends_on:
       postgres: { condition: service_healthy }
       neo4j: { condition: service_healthy }
       redis: { condition: service_healthy }
-      mlflow: { condition: service_started }
+      mlflow: { condition: service_healthy }
 
   # MLflow tracking server: traces of every orchestrator run, plus eval runs.
-  # UI: http://localhost:5000
+  # UI: http://localhost:5001 (basic auth). Store: `mlflow` database in the
+  # postgres service; artifacts and the auth user store on the mlflow_data volume.
   mlflow:
-    image: ghcr.io/mlflow/mlflow:v3.18.0
+    build:
+      context: .
+      dockerfile: Dockerfile.mlflow
+    image: agentic-erp-mlflow:3.18.0
     # --allowed-hosts: the default (localhost + private IPs) rejects the
     # "mlflow:5000" Host header the api container sends, with a 403.
     command: >
       mlflow server --host 0.0.0.0 --port 5000
-      --backend-store-uri sqlite:////mlflow/mlflow.db
+      --backend-store-uri postgresql://mlflow:${MLFLOW_DB_PASSWORD:-}@postgres:5432/mlflow
       --artifacts-destination /mlflow/artifacts
-      --allowed-hosts mlflow:5000,localhost:5000,127.0.0.1:5000
-    ports: ["5000:5000"]
+      --allowed-hosts mlflow:5000,localhost:5001,127.0.0.1:5001
+      --app-name basic-auth
+    environment:
+      MLFLOW_AUTH_CONFIG_PATH: /etc/mlflow/basic_auth.ini
+      MLFLOW_FLASK_SERVER_SECRET_KEY: ${MLFLOW_FLASK_SERVER_SECRET_KEY:-}
+      MLFLOW_AUTH_ADMIN_PASSWORD: ${MLFLOW_AUTH_ADMIN_PASSWORD:-}
+      # Encrypts AI Gateway secrets (the Anthropic key). Unset = MLflow's public
+      # default passphrase. Keep it stable: changing it makes stored secrets unreadable.
+      MLFLOW_CRYPTO_KEK_PASSPHRASE: ${MLFLOW_CRYPTO_KEK_PASSPHRASE:-}
+      # Gateway budget state shared by all server workers (blueprint WP10; db 1, the app uses 0).
+      MLFLOW_GATEWAY_BUDGET_REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/1
+    ports: ["127.0.0.1:5001:5000"]
     volumes:
       - mlflow_data:/mlflow
+      - ./mlflow_basic_auth.ini:/etc/mlflow/basic_auth.ini:ro
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    healthcheck:
+      # /health is exempt from basic auth; the image has python but no curl.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/health', timeout=4)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
 
   frontend:
     build:
@@ -99,3 +149,4 @@ volumes:
   neo4j_data:
   hf_cache:
   mlflow_data:
+  redis_data:
