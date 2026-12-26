@@ -12,14 +12,14 @@ Agentic ERP Supply Chain Copilot is a production-grade multi-agent system that a
 
 | Layer | Technology |
 |-------|-----------|
-| Agent orchestration | LangGraph 0.2, LangChain-OpenAI, LangChain-Anthropic |
-| LLM | GitHub Models API — GPT-4o-mini by default, GPT-4o optional (`models.inference.ai.azure.com`); quota-exhaustion fallback to Claude Haiku 4.5 (Anthropic) |
+| Agent orchestration | LangGraph 1.3, LangChain-OpenAI, LangChain-Anthropic |
+| LLM | Claude Haiku 4.5 (Anthropic) by default; any OpenAI-compatible endpoint with `llm.provider: openai_compatible` in `config.yaml` |
 | Intent classification | Zero-shot structured-output prompt, or a DSPy-compiled program (opt-in via `pip install -e ".[dspy]"`) |
-| OR solvers | OR-Tools (MCNF, JSP, VRP, Disruption), CVXPY (Robust, MEIO), SciPy (Bullwhip) |
+| OR solvers | OR-Tools (MCNF, JSP, VRP, Disruption), CVXPY (Robust), exact dynamic programming (MEIO, small VRP), SciPy (Bullwhip) |
 | RAG pipeline | BGE-large-en-v1.5 + BM25 + RRF + CrossEncoder rerank |
 | Knowledge graph | Neo4j 5.26 |
-| Databases | PostgreSQL 16 + pgvector, Redis 7.4 |
-| Backend | FastAPI 0.115, Uvicorn, SQLAlchemy async |
+| Databases | PostgreSQL 16 + pgvector, Redis 8.2 |
+| Backend | FastAPI 0.140, Uvicorn, SQLAlchemy async |
 | Frontend | React 18, TypeScript, Vite, vis-network |
 | Container runtime | Docker Compose (local), AKS (production) |
 | CI/CD | GitHub Actions → Azure Container Registry → AKS |
@@ -44,13 +44,13 @@ Agentic ERP Supply Chain Copilot is a production-grade multi-agent system that a
 
 ### Subsystems
 
-**Intent Classification** — 11 intents: `mcnf_solve`, `jsp_schedule`, `vrp_route`, `robust_allocate`, `meio_optimize`, `bullwhip_analyze`, `disruption_resource`, `kg_query`, `contract_query`, `multi_step`, `out_of_scope_or_help`. Meta questions ("what can you do?"), off-topic requests and low-confidence queries get a deterministic help or clarification reply, with no LLM call. Confidence threshold: 0.7. Two classifier paths: a DSPy-compiled program if `agents/compiled_intent_classifier.json` exists (opt-in, see `backend/scripts/compile_intent_classifier.py`), otherwise a zero-shot structured-output prompt. On an HTTP 429 (GitHub Models quota exhausted), the call first retries once on Claude Haiku 4.5 (if `ANTHROPIC_API_KEY` is set), then falls back to deterministic keyword rules.
+**Intent Classification** — 11 intents: `mcnf_solve`, `jsp_schedule`, `vrp_route`, `robust_allocate`, `meio_optimize`, `bullwhip_analyze`, `disruption_resource`, `kg_query`, `contract_query`, `multi_step`, `out_of_scope_or_help`. Meta questions ("what can you do?"), off-topic requests and low-confidence queries get a deterministic help or clarification reply, with no LLM call. Confidence threshold: 0.7. Two classifier paths: a DSPy-compiled program if `agents/compiled_intent_classifier.json` exists (opt-in, see `backend/scripts/compile_intent_classifier.py`), otherwise a zero-shot structured-output prompt. If the model call fails, deterministic keyword rules take over.
 
 DSPy optimization (MIPROv2 `auto=medium`, Claude Haiku 4.5), measured by 5-fold cross-validation on 100 hand-labelled queries (10 per intent) — each query scored by a fold model that never trained on it, so no train/test contamination — lifts held-out intent accuracy from **91.0% → 99.0%** (**+8.0 ± 4.5 pp**, every fold improved). No hand-authored prompt: the optimizer selects instructions and few-shot demonstrations against the accuracy metric. Reproduce with `python backend/scripts/crossval_intent_classifier.py --llm haiku`. Caveats: single-annotator labels reflecting the author's anticipated query distribution (not production traffic); the compiled program adds per-query latency over the zero-shot path. This figure was measured before the 11th intent (`out_of_scope_or_help`) was added. The labelled set now has 110 queries, so the command above measures a different set; re-run it after recompiling the classifier.
 
-**CRAG Pipeline** — BGE-large-en-v1.5 embeddings → pgvector cosine + BM25 → RRF@60 fusion → CrossEncoder rerank (ms-marco-MiniLM-L-12-v2) → per-document LLM relevance labeling in one batched call. Irrelevant chunks are dropped individually rather than gating on the top-1 result; if every chunk is irrelevant, the query is rewritten once and retrieval is retried before returning `no_answer`.
+**CRAG Pipeline** — BGE-large-en-v1.5 embeddings → pgvector cosine + BM25 → RRF@60 fusion → CrossEncoder rerank (ms-marco-MiniLM-L-12-v2) → per-document LLM relevance labeling in one batched call. Irrelevant chunks are dropped individually rather than gating on the top-1 result; if every chunk is irrelevant, the query is rewritten once and retrieval is retried before returning `no_answer`. A question that names one supplier searches only that supplier's contracts, and every kept passage is sent to the answering model in full.
 
-**Quota-Exhaustion LLM Fallback** — every LLM call site wraps its GitHub Models runnable so that, specifically and only on an `openai.RateLimitError` (HTTP 429), it retries once on Claude Haiku 4.5 via Anthropic. Any other exception propagates unchanged. Requires `ANTHROPIC_API_KEY`; unset, it's a total no-op.
+**Quota-exhaustion LLM fallback**: with `llm.provider: openai_compatible`, a call that fails with an `openai.RateLimitError` (HTTP 429) is retried once on Claude Haiku 4.5. Any other exception propagates unchanged. With the default Anthropic provider, or without `ANTHROPIC_API_KEY`, there is no fallback model.
 
 **OR Solvers** — seven deterministic solvers, dispatched by intent:
 
@@ -61,10 +61,14 @@ DSPy optimization (MIPROv2 `auto=medium`, Claude Haiku 4.5), measured by 5-fold 
 | Vehicle Routing | OR-Tools | `vrp_route` |
 | Disruption Reallocation | OR-Tools | `disruption_resource` |
 | Robust Min-Max | CVXPY | `robust_allocate` |
-| MEIO/GSM | CVXPY | `meio_optimize` |
+| MEIO/GSM | Dynamic programming (NumPy) | `meio_optimize` |
 | Bullwhip Amplification | SciPy | `bullwhip_analyze` |
 
-**Human-in-the-Loop (HiTL)** — when `total_cost > $10,000`, the graph (compiled with a `MemorySaver` checkpointer) calls `interrupt()`, genuinely pausing the run. The `decision_id` (= LangGraph `thread_id`) is stored in Redis (24 h TTL) for audit. `POST /api/approve/{id}` requires the `MANAGER_APPROVAL_PASSWORD` (wrong password → 403; unset → 503 locked) and resumes the paused run. The frontend renders an Approve/Reject banner live over the WebSocket. Caveat: the checkpointer is in-process, so an API restart drops paused runs (the Redis audit record survives, but the run itself cannot be resumed).
+`OPTIMAL` means proven optimal. A plan without that proof (vehicle routing above 9 stops, where the search stops after `solvers.vrp_time_limit_sec`) is reported as `FEASIBLE`.
+
+**Login and roles** — `/ws/chat` and `/api/approve` need a token from `POST /api/login`. Accounts live in `APP_USERS` with a role: `viewer` (graph and contract questions), `analyst` (also the solvers), `manager` (also approvals) or `admin`. The orchestrator checks the role before any tool runs. A login lasts 60 minutes; an open chat then finishes its running answers and closes. A plan is computed only from unit costs written in the question: a missing one is asked for. Five wrong passwords lock an account name or approver for 15 minutes. The API refuses to start with the example `JWT_SECRET_KEY`.
+
+**Human-in-the-Loop (HiTL)** — a plan is held for a manager when its cost is above $10,000, when it should have a cost but none can be read, or when the user's plans of the last 24 hours add up to more than $10,000. The graph pauses with `interrupt()` and the paused state is stored in Redis (24 h TTL) under the `decision_id`, so a decision still works after an API restart. `POST /api/approve/{id}` checks the manager's own name and password (or the shared `MANAGER_APPROVAL_PASSWORD` while no manager account exists; with neither, approvals are locked) and resumes the run. Of two simultaneous decisions exactly one is recorded, and a decision is only recorded once the run has resumed. The pending reply shows the plan's figures. The MCP servers have no approval step, so they withhold plans above the limit.
 
 **MCP Tool Servers** — six FastMCP servers expose typed tools to the agent: `server_erp.py`, `server_kg.py`, `server_crag.py`, `server_ortools.py`, `server_cvxpy.py`, `server_scipy.py`. They delegate to the same solver/agent functions the in-process orchestrator calls directly (verified by `tests/unit/test_mcp_servers.py`), not a separate reimplementation.
 
@@ -95,8 +99,9 @@ DSPy optimization (MIPROv2 `auto=medium`, Claude Haiku 4.5), measured by 5-fold 
 git clone https://github.com/Gabin-Maxime/Agentic-ERP-SupplyChain-Copilot.git
 cd Agentic-ERP-SupplyChain-Copilot
 cp .env.example .env
-# Fill in: GITHUB_TOKEN, PG_PASSWORD, NEO4J_PASSWORD, JWT_SECRET_KEY, MANAGER_APPROVAL_PASSWORD
-# Optional: LANGSMITH_API_KEY, ANTHROPIC_API_KEY (quota-exhaustion fallback LLM)
+# Fill in: ANTHROPIC_API_KEY, PG_PASSWORD, NEO4J_PASSWORD, JWT_SECRET_KEY, REDIS_PASSWORD, MANAGER_APPROVAL_PASSWORD
+# For the MLflow container: MLFLOW_DB_PASSWORD, MLFLOW_FLASK_SERVER_SECRET_KEY, MLFLOW_AUTH_ADMIN_PASSWORD
+# Optional: LANGSMITH_API_KEY, GITHUB_TOKEN (key of an openai_compatible provider)
 ```
 
 ### 2. Set up Python environment
@@ -112,7 +117,7 @@ pip install -e ".[dev]"
 ```bash
 cd docker
 docker compose up -d
-# Services: postgres:5432, neo4j:7474/7687, redis:6379, api:8000, frontend:3000
+# Services: api:8000, frontend:3000; on this computer only: postgres:5432, neo4j:7474/7687, redis:6379, mlflow:5001
 docker compose logs -f api     # watch API startup
 ```
 
@@ -128,7 +133,15 @@ python backend/scripts/seed_contracts.py        # 20 synthetic supplier contract
 
 > `seed_neo4j.py` must run as a module (`python -m backend.scripts.seed_neo4j`), not as a direct file path — it imports `backend.scripts.seed_adventureworks`, which only resolves when the repo root is on `sys.path`.
 
-Open `http://localhost:3000`.
+### 5. Create accounts
+
+```bash
+cd backend
+python -m app.security.users alice analyst     # asks for a password, prints one JSON entry
+python -m app.security.users mia manager
+```
+
+Merge the entries into one object in `.env` (`APP_USERS='{"alice": {...}, "mia": {...}}'`), run `docker compose up -d api`, then open `http://localhost:3000` and log in. Setting `auth.require_login: false` in `config.yaml` allows anonymous chat with viewer rights.
 
 ---
 
@@ -209,30 +222,40 @@ For infrastructure provisioning, deployment commands, and rollback procedures, s
 
 ---
 
+## Observability and Evaluation with MLflow
+
+MLflow 3.18 is optional (empty `MLFLOW_TRACKING_URI` = off) and covers the whole loop:
+
+- **One trace per request.** A `chat_request` root span wraps every WebSocket answer, cache hits and timeouts included; a HiTL approval is its own `hitl_resume` trace, linked to the paused request and filed in the same session. Spans cover the graph nodes and LLM calls (LangChain autologging) and the deterministic work: CRAG steps, KG resolution and traversal, every OR solver, the semantic cache.
+- **Redaction before export.** A span processor removes secret values, sensitive keys and PII (email, phone, SSN) and fails closed.
+- **Versions.** Each code + config combination is a LoggedModel; prompts live in the Prompt Registry (`@production` alias, code fallback); the DSPy classifier and the DPO adapter are registered models.
+- **Evaluation.** Versioned datasets, deterministic scorers, pass^k with bootstrap CIs from `mlflow.genai.evaluate`, `@mlflow.test` regression tests in CI.
+- **Feedback.** Thumbs up/down in the chat and every manager approval become assessments on the trace, feeding judge validation (review queues, Cohen's kappa) and DPO preference data.
+
+Tracing adds about 23 ms median per request on a mocked turn.
+
 ## Key Design Decisions
 
 | ADR | Decision | Rationale |
 |-----|---------|-----------|
-| ADR-001 | GitHub Models API (GPT-4o) | No billing account; OpenAI-compatible endpoint |
+| ADR-001 | GitHub Models API (GPT-4o), replaced by Claude Haiku 4.5 | No billing account at the time; GitHub retired the service on 2026-07-30 |
 | ADR-002 | `pyproject.toml` at repo root | `pip install -e ".[dev]"` works from CI checkout root |
 | ADR-008 | HiTL threshold in `solver_dispatch_node` | `check_impact` edge ran after flag was set; moved check to setter node |
-| ADR-009 | Keyword + regex fallbacks on HTTP 429 | GitHub Models free tier (50 req/day); all agent paths must work without LLM quota |
+| ADR-009 | Keyword + regex fallbacks when the LLM fails | Set for the GitHub Models free tier (50 req/day); all agent paths must still answer without an LLM |
 | ADR-012 | `echo` provider in promptfoo CI | Avoids LLM cost per PR; structural injection detection still valid |
 | ADR-013 | DPO fine-tuning deferred to GPU computer | 24 GB VRAM required for fast fine-tuning |
 | ADR-014 | OIDC keyless Azure login in CI | Short-lived tokens; no long-lived secret in `AZURE_CREDENTIALS` |
-
-Full decision records in [`Project_Notes.md`](Project_Notes.md).
 
 ---
 
 ## HiTL Trigger Reference
 
-Any `mcnf_solve` query where `total_cost > $10,000` triggers the Human Approval gate:
+Any plan above the threshold triggers the Human Approval gate, whichever solver made it:
 
 - *"Route 10 000 units from factory A to warehouse B. Arc capacity 50 000, cost_per_unit=2."* → $20 000 → HiTL
 - *"Route 100 000 units from node A to node B. Arc capacity 200 000, cost_per_unit=5."* → $500 000 → HiTL
 
-Threshold is `human_approval_cost_threshold: 10000` in `config.yaml`.
+Threshold: `human_approval_cost_threshold: 10000` in `config.yaml`; window for adding up a user's plans: `approval_window_hours: 24`.
 
 ---
 
@@ -254,5 +277,3 @@ Prerequisite: ≥5,000 preference pairs from `prepare_dataset.py` and M6 eval ha
 ## Related
 
 - [Project 2: Agentic-ERP-Deploy](https://github.com/Gabin-Maxime/Agentic-ERP-Deploy) — infrastructure, Kubernetes manifests, deployment workflows
-- [Developer Log](Developer_Log.md) — chronological error/fix tracker
-- [Project Notes](Project_Notes.md) — architectural decision records

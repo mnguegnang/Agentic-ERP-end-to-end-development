@@ -24,7 +24,11 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import sys
 from typing import Any
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import mlflow_source  # noqa: E402  (sibling module; runs as a script on Lightning AI)
 
 logger = logging.getLogger(__name__)
 
@@ -238,6 +242,7 @@ def train(
     model = attach_lora(model)
 
     train_dataset, eval_dataset = load_preference_dataset(dataset_path)
+    mlflow_source.start_training_tracking()
 
     cuda_ok = device == "cuda" and torch.cuda.is_available()
     bf16 = use_bf16 and cuda_ok
@@ -264,7 +269,8 @@ def train(
         bf16=bf16,
         fp16=False,
         seed=RANDOM_SEED,
-        report_to=["none"],
+        # MLflow when MLFLOW_TRACKING_URI is set (MLflow blueprint WP12).
+        report_to=mlflow_source.report_to(),
         dataloader_num_workers=dataloader_workers,
         remove_unused_columns=False,
         load_best_model_at_end=False,  # off for smoke test; avoids checkpoint dependency
@@ -292,6 +298,14 @@ def train(
     trainer.save_model(output_dir)
     tokenizer.save_pretrained(output_dir)
     logger.info("DPO training complete. Adapter saved.")
+    version = mlflow_source.log_adapter(output_dir, base_model, train_dataset)
+    if version:
+        logger.info(
+            "Registered %s v%s (no alias). Run eval_tool_accuracy.py --adapter-version %s",
+            mlflow_source.ADAPTER_MODEL,
+            version,
+            version,
+        )
 
 
 # ---------------------------------------------------------------------------

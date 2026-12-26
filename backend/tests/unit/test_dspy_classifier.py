@@ -75,7 +75,7 @@ async def test_llm_classify_intent_falls_back_to_baseline() -> None:
             AsyncMock(return_value=None),
         ),
         patch("app.agents.orchestrator.get_settings") as mock_s,
-        patch("app.agents.orchestrator.ChatOpenAI") as mock_llm_cls,
+        patch("app.agents.orchestrator.make_chat_model") as mock_llm_cls,
     ):
         s = MagicMock()
         s.llm_model = "gpt-4o"
@@ -112,7 +112,7 @@ async def test_llm_classify_intent_prefers_compiled_result() -> None:
             "app.agents.dspy_classifier.classify",
             AsyncMock(return_value=compiled_result),
         ),
-        patch("app.agents.orchestrator.ChatOpenAI") as mock_llm_cls,
+        patch("app.agents.orchestrator.make_chat_model") as mock_llm_cls,
     ):
         result = await llm_classify_intent("route 500 units from A to B")
 

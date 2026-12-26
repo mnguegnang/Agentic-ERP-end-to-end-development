@@ -275,3 +275,25 @@ def test_scope_from_claims() -> None:
     assert CacheScope.from_claims({"role": "viewer", "tenant": "acme"}) == CacheScope(
         "acme", "viewer"
     )
+
+
+@pytest.mark.asyncio
+async def test_hit_level_is_recorded_for_tracing(cache: SemanticCache) -> None:
+    """MLflow blueprint WP4: the lookup span and trace say which level answered."""
+    from unittest.mock import patch
+
+    await cache.set("route 500 units to berlin", {"content": "answer"})
+    with (
+        patch("app.cache.semantic_cache.set_current_attribute") as attr,
+        patch("app.cache.semantic_cache.update_trace") as trace,
+    ):
+        await cache.get("Route 500 units to Berlin")
+        await cache.get("send 500 units to berlin")
+    assert [c.args for c in attr.call_args_list] == [
+        ("cache.level", "exact"),
+        ("cache.level", "semantic"),
+    ]
+    assert [c.kwargs for c in trace.call_args_list] == [
+        {"metadata": {"cache.level": "exact"}},
+        {"metadata": {"cache.level": "semantic"}},
+    ]

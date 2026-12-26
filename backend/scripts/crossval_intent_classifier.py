@@ -328,11 +328,11 @@ def main() -> int:
 
     from app.mlflow_tracking import log_eval_run
 
-    fold_metrics: dict[str, float] = {}
-    for i, (b, c, d) in enumerate(per_fold, start=1):
-        fold_metrics[f"valid_fold_{i}_baseline_acc"] = b
-        fold_metrics[f"valid_fold_{i}_compiled_acc"] = c
-        fold_metrics[f"valid_fold_{i}_delta_pp"] = d * 100
+    # One nested run per valid fold (MLflow blueprint WP11), not flattened names.
+    folds = [
+        (f"fold-{i}", {"baseline_acc": b, "compiled_acc": c, "delta_pp": d * 100})
+        for i, (b, c, d) in enumerate(per_fold, start=1)
+    ]
     run_id = log_eval_run(
         run_name=f"intent-cv-{args.llm}-{args.auto}",
         params={
@@ -351,8 +351,8 @@ def main() -> int:
             "pooled_baseline_acc": pooled_baseline_correct / pooled_total,
             "pooled_compiled_acc": pooled_compiled_correct / pooled_total,
             "valid_folds": float(valid),
-            **fold_metrics,
         },
+        children=folds,
         # A partial run must never be mistaken for the full k-fold number.
         tags={"eval": "intent_classifier_cv", "partial": str(partial).lower()},
     )

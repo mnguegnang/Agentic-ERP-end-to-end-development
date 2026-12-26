@@ -9,17 +9,22 @@ app:
   debug: false
 
 llm:
-  provider: "github_models"
-  # gpt-4o-mini has its own (larger) free-tier daily quota, separate from
-  # gpt-4o's 50/day — switch back to "gpt-4o" for higher answer quality.
-  model: "gpt-4o-mini"
-  base_url: "https://models.inference.ai.azure.com"
+  # GitHub Models was retired on 2026-07-30.
+  #   anthropic          — Claude Haiku via ANTHROPIC_API_KEY (default)
+  #   openai_compatible  — any OpenAI-style endpoint at base_url, key GITHUB_TOKEN
+  provider: "anthropic"
+  model: "claude-haiku-4-5-20251001"
+  base_url: "https://models.inference.ai.azure.com"   # openai_compatible only
+  # MLflow AI Gateway (blueprint WP13): true sends every chat call to the gateway
+  # endpoint below; provider, key, fallback and spend ceiling then live in MLflow.
+  # Prove it first: backend/scripts/setup_gateway.py and the WP13 step of the test guide.
+  via_gateway: false
+  gateway_endpoint: "erp-chat"
   temperature: 0.0
   max_tokens: 4096
-  # Fallback LLM (see app/agents/llm_fallback.py) — invoked ONLY when the
-  # primary GitHub Models call raises a 429 (RateLimitError), i.e. the daily
-  # quota or per-minute throttle is exhausted. Requires ANTHROPIC_API_KEY in
-  # .env; if unset, the fallback is a no-op and the original 429 propagates.
+  # Fallback LLM (see app/agents/llm_fallback.py) — used ONLY for an
+  # openai_compatible primary that raises a 429. A no-op when the primary is
+  # already Anthropic or traffic goes through the gateway.
   fallback_provider: "anthropic"
   fallback_model: "claude-haiku-4-5-20251001"
   # How structured outputs (intent, solver parameters) are requested:
@@ -47,6 +52,18 @@ timeouts:
 agent:
   intent_confidence_threshold: 0.7     # below this → ask clarification
   human_approval_cost_threshold: 10000.0  # USD — decisions above this trigger HITL gate
+  # Plans one user gets without approval are added up over this period, so an
+  # order split into several requests still reaches a manager.
+  approval_window_hours: 24
+  # DSPy classifier source (MLflow blueprint WP11): "file" = compiled_intent_classifier.json;
+  # "registry" = models:/erp-intent-classifier@champion, falling back to the file, then zero-shot.
+  intent_classifier_source: "file"
+
+auth:
+  # false: anonymous visitors get the viewer role (questions only, no solver).
+  require_login: true
+  max_password_attempts: 5             # login and approval, per user
+  lockout_minutes: 15
 
 rag:
   chunk_size: 512
@@ -64,8 +81,38 @@ cache:
 
 solvers:
   random_seed: 42
-  default_time_limit_sec: 60           # CP-SAT / VRP anytime solver cutoff
+  default_time_limit_sec: 60           # CP-SAT anytime solver cutoff
+  vrp_time_limit_sec: 5                # local search on more than 9 stops always uses all of it
+
+prompts:
+  # Where LLM prompts come from (MLflow blueprint WP7): "registry" serves the
+  # @production alias of each erp.* prompt when MLflow is on, falling back to the
+  # in-code constant; "code" always uses the in-code constants.
+  source: "registry"
 
 observability:
   langsmith_tracing: false             # set true when LANGSMITH_API_KEY is configured
+  # MLflow client settings for production tracing (MLflow blueprint WP5).
+  # Applied with os.environ.setdefault before mlflow is imported, so an explicit
+  # environment variable (e.g. in docker-compose.yml) wins.
+  # LLM judge for groundedness (offline evals and the gateway's erp-judge endpoint).
+  # Must differ from llm.model: a model judging its own outputs favours them
+  # (Panickssery et al., NeurIPS 2024). Review 2026-11-26, finding F2.
+  # claude-sonnet-5-5 rejects temperature/top_p; MLflow's judge payload sends
+  # neither unless inference_params is set (mlflow/genai/judges/adapters/gateway_adapter.py).
+  judge_model: "claude-sonnet-5-5"
+  # Automatic evaluation of production traces (MLflow blueprint WP10, decision D5).
+  # Only judges that passed the WP9 kappa gate (> 0.60 on >= 30 human labels) start.
+  monitors:
+    judge_endpoint: "gateway:/erp-judge"
+    sample_rate: 0.1
+    filter_string: "tags.intent = 'contract_query'"
+    min_kappa: 0.60
+  mlflow:
+    MLFLOW_ENABLE_ASYNC_TRACE_LOGGING: "true"     # export off the request path
+    MLFLOW_ASYNC_TRACE_LOGGING_MAX_WORKERS: "4"
+    MLFLOW_ASYNC_TRACE_LOGGING_MAX_QUEUE_SIZE: "1000"
+    MLFLOW_TRACE_SAMPLING_RATIO: "1.0"            # every trace kept for error analysis
+    MLFLOW_HTTP_REQUEST_MAX_RETRIES: "2"          # default 7 = ~4 min against a dead server
+    MLFLOW_HTTP_REQUEST_TIMEOUT: "5"              # seconds
   otel_endpoint: "http://localhost:4317"

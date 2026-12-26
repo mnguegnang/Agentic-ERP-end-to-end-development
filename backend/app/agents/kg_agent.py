@@ -12,14 +12,14 @@ from __future__ import annotations
 import logging
 import re
 
+from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
-from langchain_openai import ChatOpenAI
 
 from app.agents.graph_state import AgentState
+from app.agents.llm_factory import make_chat_model
 from app.agents.llm_fallback import with_quota_fallback
 from app.api.schemas import EntityExtractionResult, RelationSelectionResult
-from app.config import get_settings
-from app.kg.client import execute_read
+from app.kg.client import execute_read, last_read_failed
 from app.kg.queries import QUERIES
 from app.kg.schema import (
     ENTITY_INDEX,
@@ -28,6 +28,9 @@ from app.kg.schema import (
     escape_lucene,
     relation_menu,
 )
+from app.observability.request_context import mark_degraded
+from app.observability.spans import tool_span
+from app.prompts import get_prompt
 
 logger = logging.getLogger(__name__)
 
@@ -40,26 +43,25 @@ Return entity names as they appear in the query and classify each type."""
 _RELATION_SYSTEM = """\
 You are a relation selector for a supply-chain knowledge graph.
 Given a query and a list of seed entities, select an ordered list of up to 4
-relation types to traverse (outgoing direction). Choose only from:
+relation types to traverse (they are followed in both directions). Choose only from:
 {menu}
 Return the list that most directly answers the query."""
 
 
+#: Entities looked up per question; each costs up to 4 graph reads.
+_MAX_SEEDS = 5
+
+#: Rows recorded on a KG span; the full result stays in the graph state.
+_SPAN_ROWS = 20
+
+
 def relation_system_prompt() -> str:
     """Relation prompt listing only relations that exist (app.kg.schema)."""
-    return _RELATION_SYSTEM.format(menu=relation_menu())
+    return get_prompt("erp.kg.relation.system", menu=relation_menu())
 
 
-def _make_llm() -> ChatOpenAI:
-    s = get_settings()
-    return ChatOpenAI(
-        model=s.llm_model,
-        base_url=s.llm_base_url,
-        api_key=s.github_token,  # type: ignore[arg-type]
-        temperature=0.0,
-        max_tokens=512,  # type: ignore[call-arg]
-        **s.llm_request_kwargs,
-    )
+def _make_llm() -> BaseChatModel:
+    return make_chat_model(512)
 
 
 async def _extract_entities(query: str) -> EntityExtractionResult:
@@ -73,7 +75,7 @@ async def _extract_entities(query: str) -> EntityExtractionResult:
         )
         result: EntityExtractionResult = await structured.ainvoke(  # type: ignore[assignment]
             [
-                SystemMessage(_ENTITY_SYSTEM),
+                SystemMessage(get_prompt("erp.kg.entity.system")),
                 HumanMessage(f"Query: {query}"),
             ]
         )
@@ -174,21 +176,71 @@ async def _select_relations(query: str, entities: list[str]) -> RelationSelectio
         return _heuristic_relations(query)
 
 
+#: Words that say nothing about which entity is meant ("ZZ-Nonexistent Ltd"
+#: matched a real supplier through "Ltd").
+_GENERIC_WORDS = frozenset(
+    "ab ag bv co company corp corporation gmbh group inc kg limited llc ltd nv plc sa sarl srl "
+    "the supplier suppliers component components product products contract warehouse".split()
+)
+
+
+def _significant_words(text: str) -> set[str]:
+    words = re.findall(r"[^\W_]+", text.lower())
+    return {w.removesuffix("s") for w in words if w not in _GENERIC_WORDS}
+
+
+def matches_entity(asked: str, node_name: str) -> bool:
+    """True when every significant word of ``asked`` occurs in ``node_name``."""
+    wanted = _significant_words(asked)
+    if not wanted:
+        return asked.strip().lower() == node_name.strip().lower()
+    return wanted <= _significant_words(node_name)
+
+
+def best_match(asked: str, candidates: list[dict]) -> dict | None:
+    """Highest-ranked candidate that is the entity asked for, or None."""
+    return next((c for c in candidates if matches_entity(asked, str(c.get("name") or ""))), None)
+
+
+def kg_context(subgraph: dict) -> str:
+    """Graph facts for the answering model: one line per relation, plus notes.
+
+    Naming both ends and the relation matters: a list of node names leaves the
+    model to guess how they are connected.
+    """
+    lines = [
+        f"- {r.get('from_label')} {r.get('from_name')} {r.get('rel_type')} "
+        f"{r.get('to_label')} {r.get('to_name')}"
+        for r in subgraph.get("paths") or []
+    ]
+    return "\n".join([*(subgraph.get("notes") or []), *lines])
+
+
 async def resolve_entity(name: str, limit: int = 5) -> list[dict]:
     """Ranked node candidates for ``name`` (exact match first, then score).
 
     Uses the ``entity_names`` full-text index; falls back to a deterministic
     substring match when the index is missing.
     """
+    with tool_span("kg.resolve_entity", inputs={"name": name}) as span:
+        rows, index_used = await _resolve(name, limit)
+        span.set_attribute("kg.index_used", index_used)
+        span.set_outputs(
+            [{k: r.get(k) for k in ("name", "label", "score")} for r in rows[:_SPAN_ROWS]]
+        )
+        return rows
+
+
+async def _resolve(name: str, limit: int) -> tuple[list[dict], bool]:
     lucene = escape_lucene(name.strip())
     if not lucene:
-        return []
+        return [], False
     rows = await execute_read(
         QUERIES["resolve_entity"], index=ENTITY_INDEX, lucene=lucene, term=name, limit=limit
     )
     if rows:
-        return rows
-    return await execute_read(QUERIES["resolve_entity_fallback"], term=name, limit=limit)
+        return rows, True
+    return await execute_read(QUERIES["resolve_entity_fallback"], term=name, limit=limit), False
 
 
 async def _traverse(
@@ -198,13 +250,23 @@ async def _traverse(
     max_depth: int = MAX_TRAVERSAL_DEPTH,
 ) -> list[dict]:
     """Step 3 — execute whitelisted traversal Cypher from a resolved node."""
-    return await execute_read(
-        QUERIES["traverse_supply_network"],
-        seed_element_id=seed_element_id,
-        allowed_relations=relation_path,
-        max_depth=max_depth,
-        limit=limit,
-    )
+    with tool_span(
+        "kg.traverse",
+        inputs={
+            "seed_element_id": seed_element_id,
+            "relation_path": relation_path,
+            "max_depth": max_depth,
+        },
+    ) as span:
+        rows = await execute_read(
+            QUERIES["traverse_supply_network"],
+            seed_element_id=seed_element_id,
+            allowed_relations=relation_path,
+            max_depth=max_depth,
+            limit=limit,
+        )
+        span.set_outputs({"row_count": len(rows), "rows": rows[:_SPAN_ROWS]})
+        return rows
 
 
 async def kg_agent_node(state: AgentState) -> AgentState:
@@ -221,6 +283,8 @@ async def kg_agent_node(state: AgentState) -> AgentState:
         else ""
     )
 
+    notes: list[str] = []
+
     # Step 1: entity extraction
     extraction = await _extract_entities(query)
     entities = extraction.entities
@@ -229,6 +293,10 @@ async def kg_agent_node(state: AgentState) -> AgentState:
         # No entities found — use first supplier as default seed for generic traversal queries
         logger.info("KG agent: no entities found; defaulting to TQ-Electronics seed")
         entities = ["TQ-Electronics GmbH"]
+        notes.append(
+            "The question names no supplier, component or product. The facts below are an "
+            "example for TQ-Electronics GmbH, not an answer about the whole network."
+        )
 
     # Step 2: relation selection
     relation_result = await _select_relations(query, entities)
@@ -241,24 +309,56 @@ async def kg_agent_node(state: AgentState) -> AgentState:
     seed_id = entities[0]
     candidates: list[dict] = []
     rows: list[dict] = []
-    for entity in entities:
-        candidates = await resolve_entity(entity)
-        if not candidates:
+    seen: set[tuple] = set()
+    unavailable = False
+    if len(entities) > _MAX_SEEDS:
+        notes.append("Not looked up, too many names: " + ", ".join(entities[_MAX_SEEDS:]) + ".")
+    # Every named entity is looked up: a comparison needs the facts of each.
+    for entity in entities[:_MAX_SEEDS]:
+        found_nodes = await resolve_entity(entity)
+        if not found_nodes and last_read_failed():
+            unavailable = True
+            break
+        if not rows:
+            candidates = found_nodes
+        seed = best_match(entity, found_nodes)
+        if seed is None:
+            # Never answer about a different entity than the one asked for.
+            closest = ", ".join(str(c.get("name")) for c in found_nodes[:3])
+            notes.append(
+                f"The graph has no entry named '{entity}'."
+                + (f" Closest names: {closest}." if closest else "")
+            )
             continue
-        seed = candidates[0]
-        seed_id = str(seed.get("name") or entity)
-        rows = await _traverse(str(seed["element_id"]), relation_path)
+        name = str(seed.get("name") or entity)
+        if not rows:
+            seed_id = name
+        facts = await _traverse(str(seed["element_id"]), relation_path)
         # Step 4: self-correction — empty path, retry with the default chain
-        if not rows and default_path and default_path != relation_path:
+        if not facts and default_path and default_path != relation_path:
             logger.info(
                 "KG traversal returned 0 rows for seed=%r path=%r; retrying with %s",
-                seed_id,
+                name,
                 relation_path,
                 default_path,
             )
-            rows = await _traverse(str(seed["element_id"]), default_path)
-        if rows:
+            facts = await _traverse(str(seed["element_id"]), default_path)
+        if not facts and last_read_failed():
+            unavailable = True
             break
+        for fact in facts:
+            key = (fact.get("from_name"), fact.get("rel_type"), fact.get("to_name"))
+            if key not in seen:
+                seen.add(key)
+                rows.append(fact)
+
+    if unavailable:
+        # An outage is not an answer: never let it read as "no such entry".
+        mark_degraded("kg_unavailable")
+        notes.append(
+            "The knowledge graph could not be reached, so some or all of the names in the "
+            "question were not looked up. Say so; do not conclude that they do not exist."
+        )
 
     # Convert flat rows to vis-network compatible nodes/edges
     nodes_seen: dict[str, dict] = {}
@@ -318,6 +418,7 @@ async def kg_agent_node(state: AgentState) -> AgentState:
             {k: c.get(k) for k in ("name", "label", "score")} for c in candidates[:5]
         ],
         "relation_path": relation_path,
+        "notes": notes,
     }
 
     return {
@@ -325,4 +426,6 @@ async def kg_agent_node(state: AgentState) -> AgentState:
         "kg_entities": entities,
         "kg_relation_path": relation_path,
         "kg_subgraph": subgraph,
+        # Marks the answer as degraded, which also keeps it out of the cache.
+        "error": "kg_unavailable" if unavailable else state.get("error"),
     }

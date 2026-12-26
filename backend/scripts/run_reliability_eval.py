@@ -2,7 +2,7 @@
 
 THIS SCRIPT SPENDS LLM QUOTA. Every trial runs the full agent (about 2 to 4
 LLM calls), and the groundedness judge adds 1 call per written answer. It
-needs the live stack (Postgres, Neo4j, Redis) and GITHUB_TOKEN; set
+needs the live stack (Postgres, Neo4j, Redis) and the provider key (ANTHROPIC_API_KEY); set
 MLFLOW_TRACKING_URI to keep traces and run the judges.
 
     # 20 cases x 4 trials, judged by Claude Haiku (judge != generator)
@@ -25,6 +25,7 @@ import time
 from collections import defaultdict
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 _BACKEND = Path(__file__).resolve().parents[1]
 if str(_BACKEND) not in sys.path:
@@ -38,11 +39,27 @@ def _args() -> argparse.Namespace:
     p.add_argument("--k", type=int, default=4, help="trials per case (pass^k)")
     p.add_argument("--limit", type=int, default=None, help="first N cases only")
     p.add_argument("--intent", action="append", help="only these intents (repeatable)")
-    p.add_argument("--judge-model", default=None, help="default: anthropic:/<llm.fallback_model>")
+    p.add_argument(
+        "--judge-model",
+        default=None,
+        help="default: anthropic:/<observability.judge_model>; must differ from llm.model",
+    )
     p.add_argument("--no-judge", action="store_true", help="skip the LLM groundedness judge")
     p.add_argument("--min-pass-hat-k", type=float, default=None, help="exit 1 below this")
     p.add_argument("--out", type=Path, default=None)
     p.add_argument("--yes", action="store_true", help="do not ask for cost confirmation")
+    p.add_argument(
+        "--engine",
+        choices=("evaluate", "legacy"),
+        default="evaluate",
+        help="evaluate: mlflow.genai.evaluate on a versioned dataset (needs MLflow); "
+        "legacy: the original loop",
+    )
+    p.add_argument(
+        "--compare-to",
+        default=None,
+        help="baseline parent run id: compare trial 1 of each (experimental in MLflow 3.18)",
+    )
     return p.parse_args()
 
 
@@ -55,11 +72,9 @@ async def _run_trials(cases: list, k: int, tracing: bool) -> list[dict]:
         for trial in range(1, k + 1):
             t0 = time.monotonic()
             response = await run_orchestrator(case.query)
-            trace_id = None
-            if tracing:
-                import mlflow
-
-                trace_id = mlflow.get_last_active_trace_id()
+            # The response carries its own trace id (blueprint WP3);
+            # get_last_active_trace_id is process-wide and wrong under concurrency.
+            trace_id = response.trace_id if tracing else None
             payload = json.loads(json.dumps(response.model_dump(), default=str))
             failure = judge_trial(case, payload)
             records.append(
@@ -162,6 +177,96 @@ def _run_judges(records: list[dict], judge_model: str) -> dict:
     }
 
 
+def _main_evaluate(args: argparse.Namespace, cases: list, judge: bool, settings: Any) -> int:
+    """Blueprint WP8: k evaluate runs on the versioned dataset, linked to the app version."""
+    from app.evals import mlflow_eval
+
+    # 1 evaluate worker, and no trace-probe call: run_orchestrator traces itself,
+    # so the probe would be one extra paid agent run per trial (review F9).
+    with mlflow_eval.eval_env():
+        return _evaluate(args, cases, judge, settings)
+
+
+def _evaluate(args: argparse.Namespace, cases: list, judge: bool, settings: Any) -> int:
+    import mlflow
+    from app import prompts
+    from app.evals import judges, mlflow_eval, scorers
+    from app.evals.reliability import EVAL_SET_PATH
+    from app.observability import versioning
+
+    prefix, source_key = mlflow_eval.dataset_target(
+        cases,
+        mlflow_eval.file_sha256(EVAL_SET_PATH),
+        subset=bool(args.limit or args.intent),
+    )
+    ds = mlflow_eval.sync_dataset(
+        prefix,
+        mlflow_eval.reliability_records(cases),
+        role="eval",
+        source_file=str(EVAL_SET_PATH.name),
+        source_sha256=source_key,
+        git_sha=versioning.git_sha(),
+    )
+
+    async def agent(query: str) -> dict:
+        from app.agents.orchestrator import run_orchestrator
+
+        response = await run_orchestrator(query)
+        return json.loads(json.dumps(response.model_dump(), default=str))
+
+    # One event loop for every trial: the orchestrator's async clients are
+    # bound to the loop that first used them (review F8).
+    predict, close_loop = mlflow_eval.single_loop_predict(agent)
+
+    lineage = mlflow_eval.lineage_params(ds.name, ds.dataset_id, prompts.resolved_versions())
+    eval_scorers = scorers.build_scorers()
+    if judge:
+        from mlflow.genai.scorers import RetrievalGroundedness
+
+        model = judges.judge_model_uri(args.judge_model)
+        lineage.update(judges.judge_lineage(model, settings.llm_model))
+        eval_scorers.append(RetrievalGroundedness(model=model))
+    try:
+        out = mlflow_eval.run_trials(
+            mlflow.genai.datasets.get_dataset(dataset_id=ds.dataset_id),
+            [c.id for c in cases],
+            predict,
+            eval_scorers,
+            args.k,
+            model_id=mlflow.get_active_model_id(),
+            lineage=lineage,
+            run_name=f"reliability-pass^{args.k}",
+            intent_of={c.id: c.expected_intent for c in cases},
+        )
+    finally:
+        close_loop()
+    print(json.dumps(out["metrics"], indent=2))
+    if args.compare_to:
+        print("compare_evaluations is EXPERIMENTAL in MLflow 3.18.")
+        baseline = mlflow.MlflowClient().search_runs(
+            experiment_ids=[
+                mlflow.get_experiment_by_name(settings.mlflow_experiment_name).experiment_id
+            ],
+            filter_string=f"tags.mlflow.parentRunId = '{args.compare_to}' AND tags.trial = '1'",
+        )
+        if not baseline:
+            print(f"no trial-1 child under {args.compare_to}", file=sys.stderr)
+        else:
+            result = mlflow.genai.compare_evaluations(
+                candidate_run_id=out["child_run_ids"][0],
+                baseline_run_id=baseline[0].info.run_id,
+                confidence_level=0.95,
+                log_results=True,
+            )
+            print(result)
+    gate = args.min_pass_hat_k
+    value = out["metrics"][f"pass_hat_{args.k}"]
+    if gate is not None and value < gate:
+        print(f"FAIL: pass^{args.k} {value:.3f} < {gate}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def main() -> int:
     args = _args()
     from app.config import get_settings
@@ -169,8 +274,11 @@ def main() -> int:
     from app.mlflow_tracking import init_mlflow_tracing
 
     settings = get_settings()
-    if not settings.github_token:
-        print("GITHUB_TOKEN is not set: the agent cannot run.", file=sys.stderr)
+    from app.agents.llm_factory import missing_credentials
+
+    missing = missing_credentials()
+    if missing:
+        print(f"{', '.join(missing)} not set: the agent cannot run.", file=sys.stderr)
         return 2
 
     cases = load_eval_set()
@@ -186,15 +294,24 @@ def main() -> int:
     tracing = init_mlflow_tracing()
     if not tracing:
         print("MLFLOW_TRACKING_URI unset or unreachable: no traces, judges skipped.")
+    if args.engine == "evaluate":
+        if not tracing:
+            print("--engine evaluate needs MLflow; use --engine legacy.", file=sys.stderr)
+            return 2
+        return _main_evaluate(args, cases, judge, settings)
 
     out = args.out or Path("evals/results") / datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     out.mkdir(parents=True, exist_ok=True)
     records = asyncio.run(_run_trials(cases, args.k, tracing))
     summary = _summarise(cases, records, args.k)
     if tracing and judge:
-        summary["judges"] = _run_judges(
-            records, args.judge_model or f"anthropic:/{settings.fallback_llm_model}"
-        )
+        from app.evals import judges
+
+        judge_uri = judges.judge_model_uri(args.judge_model)
+        summary["judges"] = {
+            **judges.judge_lineage(judge_uri, settings.llm_model),
+            **_run_judges(records, judge_uri),
+        }
 
     (out / "records.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records))
     (out / "summary.json").write_text(json.dumps(summary, indent=2, default=str))

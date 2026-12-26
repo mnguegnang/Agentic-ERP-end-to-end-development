@@ -7,6 +7,7 @@ that only executes whitelisted Cypher from kg/queries.py.
 from __future__ import annotations
 
 import logging
+from contextvars import ContextVar
 
 from neo4j import AsyncDriver, AsyncGraphDatabase
 
@@ -15,6 +16,14 @@ from app.config import get_settings
 logger = logging.getLogger(__name__)
 
 _driver: AsyncDriver | None = None
+
+#: Whether this request's latest read failed, as opposed to finding nothing.
+_READ_FAILED: ContextVar[bool] = ContextVar("kg_read_failed", default=False)
+
+
+def last_read_failed() -> bool:
+    """True when the latest ``execute_read`` of this task got no answer from Neo4j."""
+    return _READ_FAILED.get()
 
 
 async def get_driver() -> AsyncDriver:
@@ -56,15 +65,19 @@ async def execute_read(cypher: str, **params: object) -> list[dict]:
     Returns
     -------
     list[dict]
-        Rows from ``result.data()``.  Empty list on failure.
+        Rows from ``result.data()``.  Empty list on failure; ``last_read_failed()``
+        tells a failure from an empty result.
     """
     try:
         driver = await get_driver()
         async with driver.session() as session:
             result = await session.run(cypher, **params)  # type: ignore[arg-type]
-            return await result.data()
+            rows = await result.data()
+        _READ_FAILED.set(False)
+        return rows
     except Exception as exc:
         logger.warning("execute_read failed: %s", exc)
+        _READ_FAILED.set(True)
         return []
 
 

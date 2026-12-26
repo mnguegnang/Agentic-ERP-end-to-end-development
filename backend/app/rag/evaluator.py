@@ -9,11 +9,11 @@ from __future__ import annotations
 import logging
 
 from langchain_core.messages import HumanMessage, SystemMessage
-from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, Field
 
+from app.agents.llm_factory import make_chat_model
 from app.agents.llm_fallback import with_quota_fallback
-from app.config import get_settings
+from app.prompts import get_prompt
 
 logger = logging.getLogger(__name__)
 
@@ -66,15 +66,7 @@ async def evaluate_relevance(query: str, top_doc: dict | None) -> str:
         return INCORRECT
 
     try:
-        s = get_settings()
-        llm = ChatOpenAI(
-            model=s.llm_model,
-            base_url=s.llm_base_url,
-            api_key=s.github_token,  # type: ignore[arg-type]
-            temperature=0.0,
-            max_tokens=256,  # type: ignore[call-arg]
-            **s.llm_request_kwargs,
-        )
+        llm = make_chat_model(256)
         structured = with_quota_fallback(
             llm.with_structured_output(_RelevanceLabel),
             max_tokens=256,
@@ -127,15 +119,7 @@ async def evaluate_relevance_batch(query: str, docs: list[dict]) -> list[str]:
         f"[{n + 1}] {doc.get('chunk_text') or ''}" for n, (_, doc) in enumerate(to_eval)
     )
     try:
-        s = get_settings()
-        llm = ChatOpenAI(
-            model=s.llm_model,
-            base_url=s.llm_base_url,
-            api_key=s.github_token,  # type: ignore[arg-type]
-            temperature=0.0,
-            max_tokens=512,  # type: ignore[call-arg]
-            **s.llm_request_kwargs,
-        )
+        llm = make_chat_model(512)
         structured = with_quota_fallback(
             llm.with_structured_output(_RelevanceLabels),
             max_tokens=512,
@@ -143,7 +127,7 @@ async def evaluate_relevance_batch(query: str, docs: list[dict]) -> list[str]:
         )
         result: _RelevanceLabels = await structured.ainvoke(  # type: ignore[assignment]
             [
-                SystemMessage(_BATCH_EVAL_SYSTEM_PROMPT),
+                SystemMessage(get_prompt("erp.crag.relevance_batch.system")),
                 HumanMessage(f"Query: {query}\n\nDocument chunks:\n{numbered}"),
             ]
         )
@@ -173,19 +157,11 @@ async def rewrite_query(query: str) -> str | None:
     nothing usable — callers treat None as "skip the retry".
     """
     try:
-        s = get_settings()
-        llm = ChatOpenAI(
-            model=s.llm_model,
-            base_url=s.llm_base_url,
-            api_key=s.github_token,  # type: ignore[arg-type]
-            temperature=0.0,
-            max_tokens=128,  # type: ignore[call-arg]
-            **s.llm_request_kwargs,
-        )
+        llm = make_chat_model(128)
         llm_with_fallback = with_quota_fallback(llm, max_tokens=128)
         response = await llm_with_fallback.ainvoke(
             [
-                SystemMessage(_REWRITE_SYSTEM_PROMPT),
+                SystemMessage(get_prompt("erp.crag.rewrite.system")),
                 HumanMessage(query),
             ]
         )

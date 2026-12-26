@@ -63,7 +63,7 @@ def test_unclear_and_help_route_to_help_node(intent: str) -> None:
 
 @pytest.mark.asyncio
 async def test_help_intent_returns_capabilities_and_examples() -> None:
-    with patch("app.agents.orchestrator.ChatOpenAI", side_effect=AssertionError("LLM called")):
+    with patch("app.agents.orchestrator.make_chat_model", side_effect=AssertionError("LLM called")):
         out = await clarify_or_help_node(_state("out_of_scope_or_help", intent_confidence=0.95))
     text = out["final_response"]
     assert "contract" in text.lower() and "route" in text.lower()

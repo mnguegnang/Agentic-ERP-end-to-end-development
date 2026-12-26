@@ -22,6 +22,8 @@ from typing import Any
 import numpy as np
 from langchain_core.messages import HumanMessage, SystemMessage
 
+from app.prompts import get_prompt
+
 logger = logging.getLogger(__name__)
 
 _SYSTEM = "You write short retrieval context for passages of supplier contracts."
@@ -47,7 +49,10 @@ def contextualized_text(chunk: str, context: str | None) -> str:
 
 async def contextualize_chunk(llm: Any, document: str, chunk: str) -> str:
     response = await llm.ainvoke(
-        [SystemMessage(_SYSTEM), HumanMessage(_PROMPT.format(document=document, chunk=chunk))]
+        [
+            SystemMessage(get_prompt("erp.contextualize.system")),
+            HumanMessage(get_prompt("erp.contextualize.user", document=document, chunk=chunk)),
+        ]
     )
     return str(response.content).strip()
 

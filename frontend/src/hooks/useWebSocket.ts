@@ -4,6 +4,8 @@ export type ConnectionState = 'connecting' | 'connected' | 'reconnecting' | 'dis
 
 interface UseWebSocketOptions {
   onMessage: (data: string) => void
+  /** The server refused the login token (close code 4401). */
+  onUnauthorized: () => void
 }
 
 interface UseWebSocketReturn {
@@ -22,6 +24,8 @@ export const useWebSocket = (url: string, options: UseWebSocketOptions): UseWebS
   const intentionalCloseRef = useRef(false)
   const onMessageRef = useRef(options.onMessage)
   onMessageRef.current = options.onMessage
+  const onUnauthorizedRef = useRef(options.onUnauthorized)
+  onUnauthorizedRef.current = options.onUnauthorized
 
   const clearReconnectTimer = () => {
     if (reconnectTimerRef.current) {
@@ -52,7 +56,7 @@ export const useWebSocket = (url: string, options: UseWebSocketOptions): UseWebS
       onMessageRef.current(data)
     }
 
-    ws.onclose = () => {
+    ws.onclose = (event: CloseEvent) => {
       // A superseded socket (replaced by a newer connect() call, e.g. React
       // StrictMode's dev-mode double-invoke of the mount effect) must not
       // drive reconnection — otherwise its delayed onclose fires after the
@@ -61,6 +65,12 @@ export const useWebSocket = (url: string, options: UseWebSocketOptions): UseWebS
       // schedules another reconnect in turn, forever.
       if (socketRef.current !== ws) return
       if (intentionalCloseRef.current) return
+      if (event.code === 4401) {
+        // Retrying with the same token cannot succeed: ask for a new login.
+        setConnectionState('disconnected')
+        onUnauthorizedRef.current()
+        return
+      }
       setConnectionState('reconnecting')
       const delay = RECONNECT_DELAYS[Math.min(reconnectAttemptRef.current, RECONNECT_DELAYS.length - 1)]
       reconnectAttemptRef.current += 1

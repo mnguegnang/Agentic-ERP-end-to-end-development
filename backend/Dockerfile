@@ -3,6 +3,8 @@ FROM python:3.11-slim
 ARG BUILD_DATE
 ARG GIT_SHA
 LABEL build_date="${BUILD_DATE}" git_sha="${GIT_SHA}"
+# Read by app.observability.versioning: the image has no .git (MLflow blueprint WP6).
+ENV APP_GIT_SHA=${GIT_SHA}
 
 WORKDIR /app
 

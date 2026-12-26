@@ -61,7 +61,12 @@ _VALID_PARAMS = {
 
 def _make_state(intent: str) -> AgentState:
     return AgentState(  # type: ignore[misc]
-        messages=[{"role": "user", "content": "optimise the supply network flow"}],
+        messages=[
+            {
+                "role": "user",
+                "content": "optimise the supply network flow, unit prices $1, $5 and $10",
+            }
+        ],
         intent=intent,
         intent_confidence=0.9,
         ddd_context="logistics",

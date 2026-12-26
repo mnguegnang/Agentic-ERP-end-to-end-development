@@ -70,7 +70,11 @@ _SECRET_ENV_VARS = (
     "NEO4J_PASSWORD",
     "MANAGER_APPROVAL_PASSWORD",
     "JWT_SECRET_KEY",
+    "APP_USERS",
     "LANGSMITH_API_KEY",
+    "MLFLOW_TRACKING_PASSWORD",
+    "MLFLOW_AUTH_ADMIN_PASSWORD",
+    "MLFLOW_CRYPTO_KEK_PASSPHRASE",
 )
 
 
@@ -123,8 +127,10 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    # -- GitHub Models API (primary LLM) ----------------------------------
-    github_token: str = Field(..., description="GitHub PAT for GitHub Models API")
+    # -- OpenAI-compatible provider key (llm.provider: openai_compatible) ---
+    # GitHub Models was retired on 2026-07-30; optional since Claude Haiku is
+    # the primary provider.
+    github_token: str = Field(default="", description="Key for an OpenAI-compatible provider")
 
     # -- Anthropic (quota-exhaustion fallback LLM only — see llm_fallback.py)
     anthropic_api_key: str = Field(
@@ -158,18 +164,29 @@ class Settings(BaseSettings):
     # -- MLflow (opt-in: empty URI disables tracing and eval-run logging) ---
     mlflow_tracking_uri: str = Field(default="")
     mlflow_experiment_name: str = Field(default="agentic-erp-copilot")
+    # Basic-auth user of the tracking server. The MLflow client reads these
+    # from os.environ only; observability.mlflow_setup exports them from .env.
+    mlflow_tracking_username: str = Field(default="")
+    mlflow_tracking_password: str = Field(default="")
 
     # -- JWT ---------------------------------------------------------------
     jwt_secret_key: str = Field(default="changeme_replace_with_64_char_hex")
     jwt_algorithm: str = Field(default="HS256")
     jwt_expire_minutes: int = Field(default=60)
 
+    # -- Named accounts (app/security/users.py) ----------------------------
+    app_users: str = Field(
+        default="",
+        description='JSON: {"name": {"password_hash", "role", "tenant"}}; empty: no login.',
+    )
+
     # -- Human-in-the-Loop -------------------------------------------------
     manager_approval_password: str = Field(
         default="",
         description=(
             "Secret required to approve/reject HiTL decisions via "
-            "POST /api/approve/{id}. Empty = approvals are locked out."
+            "POST /api/approve/{id}. Empty = approvals are locked out. Ignored "
+            "once APP_USERS holds an account with the manager or admin role."
         ),
     )
 
@@ -181,6 +198,41 @@ class Settings(BaseSettings):
     def _yaml(self) -> dict:
         """Cached YAML config. Re-read only once per process."""
         return _load_yaml()
+
+    @property
+    def intent_classifier_source(self) -> str:
+        """``agent.intent_classifier_source``: "file" (default) or "registry" (WP11)."""
+        return str((self._yaml.get("agent") or {}).get("intent_classifier_source", "file"))
+
+    @property
+    def prompt_source(self) -> str:
+        """``prompts.source``: "registry" (default) or "code" (MLflow blueprint WP7)."""
+        return str((self._yaml.get("prompts") or {}).get("source", "registry"))
+
+    @property
+    def raw_config(self) -> dict:
+        """The parsed config.yaml (read-only use: MLflow version tracking)."""
+        return dict(self._yaml)
+
+    @property
+    def mlflow_client_env(self) -> dict[str, str]:
+        """MLflow client environment defaults (``observability.mlflow``)."""
+        block = (self._yaml.get("observability") or {}).get("mlflow") or {}
+        return {str(k): str(v) for k, v in block.items()}
+
+    @property
+    def llm_provider(self) -> str:
+        """``llm.provider``: "anthropic" (default) or "openai_compatible"."""
+        return str(self._yaml["llm"].get("provider", "anthropic"))
+
+    @property
+    def llm_via_gateway(self) -> bool:
+        """``llm.via_gateway``: route chat calls through the MLflow AI Gateway (WP13)."""
+        return bool(self._yaml["llm"].get("via_gateway", False))
+
+    @property
+    def llm_gateway_endpoint(self) -> str:
+        return str(self._yaml["llm"].get("gateway_endpoint", "erp-chat"))
 
     @property
     def llm_base_url(self) -> str:
@@ -256,6 +308,31 @@ class Settings(BaseSettings):
     @property
     def human_approval_cost_threshold(self) -> float:
         return float(self._yaml["agent"]["human_approval_cost_threshold"])
+
+    @property
+    def approval_window_s(self) -> int:
+        """Plans of one user are added up over this period (split orders)."""
+        return int(float(self._yaml["agent"].get("approval_window_hours", 24)) * 3600)
+
+    @property
+    def _auth(self) -> dict:
+        return self._yaml.get("auth") or {}
+
+    @property
+    def require_login(self) -> bool:
+        return bool(self._auth.get("require_login", True))
+
+    @property
+    def max_password_attempts(self) -> int:
+        return int(self._auth.get("max_password_attempts", 5))
+
+    @property
+    def lockout_s(self) -> int:
+        return int(float(self._auth.get("lockout_minutes", 15)) * 60)
+
+    @property
+    def vrp_time_limit_s(self) -> int:
+        return int(self._yaml["solvers"].get("vrp_time_limit_sec", 5))
 
     @property
     def rag_config(self) -> dict:

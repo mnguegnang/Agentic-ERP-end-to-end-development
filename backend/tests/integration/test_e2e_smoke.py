@@ -192,14 +192,15 @@ def _patch_all(
     s = settings or _mock_settings()
     patches = [
         patch("app.agents.orchestrator.get_settings", return_value=s),
-        patch("app.agents.kg_agent.get_settings", return_value=s),
         patch("app.agents.orchestrator._make_llm", return_value=orchestrator_llm),
         patch(
             "app.agents.kg_agent._make_llm",
             return_value=(kg_llm if kg_llm is not None else _make_kg_llm()),
         ),
+        # Patch where it is used: kg_agent imports the function by name, so patching
+        # app.kg.client left the real client in place (it queried localhost:7687).
         patch(
-            "app.kg.client.execute_read",
+            "app.agents.kg_agent.execute_read",
             new=AsyncMock(
                 return_value=(kg_subgraph if kg_subgraph is not None else _mock_kg_subgraph())
             ),
@@ -361,7 +362,7 @@ class TestMcnfSolveLowCostPath:
             for p in _patch_all(orchestrator_llm=o_llm):
                 stack.enter_context(p)
             result = await run_orchestrator(
-                "Route 50 units from factory A to store C at minimum cost."
+                "Route 50 units from factory A to store C at unit cost 1 and minimum cost."
             )
 
         assert isinstance(result, WsResponse)
@@ -418,7 +419,7 @@ class TestMcnfSolveHighCostPath:
         with contextlib.ExitStack() as stack:
             for p in _patch_all(orchestrator_llm=o_llm, settings=settings):
                 stack.enter_context(p)
-            result = await run_orchestrator("Route 50 units at high cost — requires approval.")
+            result = await run_orchestrator("Route 50 units at unit cost 300 — requires approval.")
 
         assert isinstance(result, WsResponse)
         # With threshold=0.01 any non-zero total_cost triggers the gate.
@@ -499,7 +500,7 @@ class TestRunOrchestratorPublicApi:
         with contextlib.ExitStack() as stack:
             for p in _patch_all(orchestrator_llm=o_llm):
                 stack.enter_context(p)
-            result = await run_orchestrator("Minimise cost to route 50 units.")
+            result = await run_orchestrator("Minimise cost to route 50 units at unit cost 5.")
 
         assert isinstance(result, WsResponse)
         assert result.role == "assistant"
@@ -516,10 +517,11 @@ class TestRunOrchestratorPublicApi:
         s = _mock_settings()
         with contextlib.ExitStack() as stack:
             stack.enter_context(patch("app.agents.orchestrator.get_settings", return_value=s))
-            stack.enter_context(patch("app.agents.kg_agent.get_settings", return_value=s))
             stack.enter_context(patch("app.agents.orchestrator._make_llm", return_value=broken_llm))
             stack.enter_context(patch("app.agents.kg_agent._make_llm", return_value=broken_llm))
-            stack.enter_context(patch("app.kg.client.execute_read", new=AsyncMock(return_value=[])))
+            stack.enter_context(
+                patch("app.agents.kg_agent.execute_read", new=AsyncMock(return_value=[]))
+            )
             stack.enter_context(
                 patch(
                     "app.rag.retriever.retrieve_and_evaluate",

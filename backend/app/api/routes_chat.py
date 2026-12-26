@@ -6,14 +6,21 @@ import asyncio
 import contextlib
 import json
 import logging
+import time
+import uuid
+from typing import Any
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
+from app.agents.approval import plan_cost
 from app.agents.orchestrator import run_orchestrator
 from app.api.schemas import WsMessage, WsResponse
 from app.cache.semantic_cache import PUBLIC_SCOPE, CacheScope, get_semantic_cache
 from app.config import get_settings
+from app.observability import request_context as rc
+from app.observability.spans import tool_span
 from app.security.jwt_auth import decode_access_token
+from app.security.principal import ANONYMOUS, Principal, acting_as
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +32,8 @@ def _is_cacheable(response: WsResponse) -> bool:
 
     Never cached:
       * approval-gated decisions (carry a live decision_id),
+      * plans that cost money: a cache hit skips the solver step that adds the
+        plan to the caller's running total, so it would bypass the approval limit,
       * degraded/error responses (``error`` set — e.g. LLM outage fallbacks;
         caching those would replay stale template answers for the full TTL),
       * "unclear" classifications (clarification prompts, usually a symptom
@@ -35,6 +44,7 @@ def _is_cacheable(response: WsResponse) -> bool:
         and response.decision_id is None
         and response.error is None
         and response.intent != "unclear"
+        and not plan_cost(response.solver_result or {})
         and bool(response.content)
     )
 
@@ -73,45 +83,74 @@ async def _answer(
     msg: WsMessage,
     turn_lock: asyncio.Lock,
     scope: CacheScope = PUBLIC_SCOPE,
+    session_id: str | None = None,
+    principal: Principal = ANONYMOUS,
 ) -> None:
     """Answer one user message. Runs as a task so a stop frame can cancel it.
 
     ``turn_lock`` keeps replies in arrival order when a client pipelines
-    several messages on one connection.
+    several messages on one connection. Every answer, including cache hits,
+    timeouts and errors, is one MLflow trace rooted at ``chat_request`` (when
+    MLflow is enabled); its id is sent as ``trace_id``.
     """
     async with turn_lock:
-        try:
-            cache = get_semantic_cache()
-            cached = await cache.get(msg.content, scope=scope)
-            if cached is not None:
-                await websocket.send_json(_with_request_id(cached, msg.request_id))
-                return
+        with rc.traced_request(
+            "chat_request",
+            inputs={"query": msg.content},
+            session_id=msg.conversation_id or session_id or str(uuid.uuid4()),
+            user=rc.scope_user(scope.tenant, scope.role),
+            client_request_id=msg.request_id,
+            tags=rc.DEFAULT_TAGS,
+        ) as (root, _ctx):
+            with acting_as(principal):
+                await _respond(websocket, msg, scope, root)
 
-            deadline = get_settings().chat_request_timeout_s
-            try:
-                async with asyncio.timeout(deadline):
-                    response = await run_orchestrator(msg.content)
-            except TimeoutError:
-                logger.warning("Chat request exceeded %ss: %r", deadline, msg.content)
-                await websocket.send_json(
-                    _with_request_id(_timeout_reply(deadline), msg.request_id)
-                )
-                return
-            # Coerce any non-JSON-native values (UUID, datetime, Decimal…)
-            # to strings so a single stray field can't crash the whole
-            # response with "Object of type X is not JSON serializable".
-            payload = json.loads(json.dumps(response.model_dump(), default=str))
-            await websocket.send_json(_with_request_id(payload, msg.request_id))
-            if _is_cacheable(response):
-                await cache.set(msg.content, payload, scope=scope)
-        except Exception as exc:
-            logger.exception("Orchestrator error for query: %r", msg.content)
-            await websocket.send_json(
-                _with_request_id(
-                    {"role": "assistant", "content": f"Internal error: {exc}"},
-                    msg.request_id,
-                )
-            )
+
+async def _respond(websocket: WebSocket, msg: WsMessage, scope: CacheScope, root: Any) -> None:
+    async def send(payload: dict) -> None:
+        payload = {**payload, "trace_id": root.trace_id}
+        root.set_outputs(rc.root_outputs(payload))
+        await websocket.send_json(_with_request_id(payload, msg.request_id))
+
+    try:
+        cache = get_semantic_cache()
+        with tool_span(
+            "semantic_cache.lookup", inputs={"scope": rc.scope_user(scope.tenant, scope.role)}
+        ) as lookup:
+            cached = await cache.get(msg.content, scope=scope)
+            lookup.set_outputs({"hit": cached is not None})
+            if cached is None:
+                lookup.set_attribute("cache.level", "miss")
+                rc.update_trace(metadata={"cache.level": "miss"})
+        if cached is not None:
+            # A cached payload carries the trace id of the request that
+            # computed it; send() replaces it with this request's id.
+            rc.set_tags(cached="true", intent=str(cached.get("intent") or "none"))
+            await send(cached)
+            return
+
+        deadline = get_settings().chat_request_timeout_s
+        try:
+            async with asyncio.timeout(deadline):
+                response = await run_orchestrator(msg.content)
+        except TimeoutError:
+            logger.warning("Chat request exceeded %ss: %r", deadline, msg.content)
+            root.set_status("ERROR")
+            rc.set_tags(degraded="request_timeout")
+            await send(_timeout_reply(deadline))
+            return
+        # Coerce any non-JSON-native values (UUID, datetime, Decimal…)
+        # to strings so a single stray field can't crash the whole
+        # response with "Object of type X is not JSON serializable".
+        payload = json.loads(json.dumps(response.model_dump(), default=str))
+        await send(payload)
+        if _is_cacheable(response):
+            await cache.set(msg.content, payload, scope=scope)
+    except Exception as exc:
+        logger.exception("Orchestrator error for query: %r", msg.content)
+        root.set_status("ERROR")
+        rc.set_tags(degraded="internal_error")
+        await send({"role": "assistant", "content": f"Internal error: {exc}"})
 
 
 async def _cancel(tasks: list[asyncio.Task[None]]) -> None:
@@ -123,13 +162,20 @@ async def _cancel(tasks: list[asyncio.Task[None]]) -> None:
             await task
 
 
-def _scope_from_token(token: str | None) -> CacheScope | None:
-    """Cache scope for this connection: public without a token, else the
-    verified token's (tenant, role). None means the token was rejected."""
+def _identify(token: str | None) -> tuple[Principal, CacheScope, float | None] | None:
+    """Caller, cache scope and login expiry (Unix time) of this connection.
+
+    None means "refuse it".
+
+    Without a token the connection is refused, unless ``auth.require_login`` is
+    off; then it gets the viewer role and the public cache scope.
+    """
     if not token:
-        return PUBLIC_SCOPE
+        return None if get_settings().require_login else (ANONYMOUS, PUBLIC_SCOPE, None)
     try:
-        return CacheScope.from_claims(decode_access_token(token))
+        claims = decode_access_token(token)
+        expires = float(claims["exp"]) if "exp" in claims else None
+        return Principal.from_claims(claims), CacheScope.from_claims(claims), expires
     except Exception:
         return None
 
@@ -151,18 +197,35 @@ async def websocket_chat(websocket: WebSocket) -> None:
     Stopping cancels the request at its next ``await``: no further LLM calls or
     graph nodes run and nothing is cached. A step already executing finishes
     in the background and its result is discarded.
+
+    When the login token expires the server takes no new message, finishes the
+    running answers and closes with code 4401.
     """
     await websocket.accept()
-    scope = _scope_from_token(websocket.query_params.get("token"))
-    if scope is None:
+    identity = _identify(websocket.query_params.get("token"))
+    if identity is None:
         # A bad token is refused, never downgraded to the anonymous scope.
-        await websocket.close(code=4401, reason="invalid token")
+        await websocket.close(code=4401, reason="login required")
         return
+    principal, scope, expires = identity
     turn_lock = asyncio.Lock()
+    # MLflow session when the client sends no conversation_id.
+    connection_session = str(uuid.uuid4())
     running: dict[asyncio.Task[None], str | None] = {}
     try:
         while True:
-            raw = await websocket.receive_text()
+            try:
+                # Wall clock, read again for each message, so a suspended host
+                # cannot stretch the login.
+                left = None if expires is None else expires - time.time()
+                raw = await asyncio.wait_for(websocket.receive_text(), left)
+            except TimeoutError:
+                # Questions asked in time are still answered: a plan may already
+                # count towards the approval limit or wait for a decision.
+                if running:
+                    await asyncio.wait(list(running), timeout=get_settings().chat_request_timeout_s)
+                await websocket.close(code=4401, reason="login expired")
+                return
 
             is_stop, stop_id = _stop_request(raw)
             if is_stop:
@@ -186,7 +249,9 @@ async def websocket_chat(websocket: WebSocket) -> None:
                 )
                 continue
 
-            task = asyncio.create_task(_answer(websocket, msg, turn_lock, scope))
+            task = asyncio.create_task(
+                _answer(websocket, msg, turn_lock, scope, connection_session, principal)
+            )
             running[task] = msg.request_id
             task.add_done_callback(lambda t: running.pop(t, None))
 

@@ -17,11 +17,12 @@ Analysis pipeline (Chen et al. 1999 + simulation):
                r[k] = Var(orders_k) / Var(orders_{k-1})
 
     3. Spectral radius:
-       For an AR(1) process with lead time L and forecast window p, the
-       dominant eigenvalue of the order-update transfer matrix is approximated
-       by the maximum of the normalised power spectral density of the simulated
-       order series (via numpy.fft.rfft).  When the series is too short for
-       spectral analysis, fall back to |ρ|.
+       The transition matrix of an AR(1) process is the scalar ρ, so its
+       spectral radius is |ρ| for every series length. (An earlier version
+       switched to a normalised power spectrum from 16 periods on; the mean of
+       the series dominated it, so it returned about 0.99 even for random demand.)
+
+    Constant demand has no variance: ρ is reported as 0 and the ratios as 1.
 
     References:
         Chen, F., Drezner, Z., Ryan, J. K., & Simchi-Levi, D. (1999).
@@ -80,7 +81,7 @@ def analyze_bullwhip(
 
     # --- 1. AR(1) estimation ---
     ar1_rho = 0.0
-    if T >= 3:
+    if T >= 3 and float(np.ptp(demand[:-1])) > 0.0:
         slope, _intercept, _r, _p, _se = stats.linregress(demand[:-1], demand[1:])
         ar1_rho = float(np.clip(slope, -1.0, 1.0))  # clip to stable range
 
@@ -100,15 +101,7 @@ def analyze_bullwhip(
         amplification_ratios.append(round(ratio, 6))
 
     # --- 3. Spectral radius ---
-    if T >= 16:
-        # Use the power spectrum of the last echelon's order series
-        spectrum = np.abs(np.fft.rfft(echelon_orders[-1])) ** 2
-        total_power = float(np.sum(spectrum))
-        spectral_radius = (
-            float(np.max(spectrum)) / total_power if total_power > 1e-12 else abs(ar1_rho)
-        )
-    else:
-        spectral_radius = abs(ar1_rho)
+    spectral_radius = abs(ar1_rho)
 
     # --- 4. Simulation plot data (one point per period per echelon) ---
     simulation_plot_data = [

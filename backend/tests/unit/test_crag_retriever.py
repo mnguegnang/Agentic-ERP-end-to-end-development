@@ -261,8 +261,8 @@ async def test_evaluate_relevance_llm_label_propagated(label: str) -> None:
 
     mock_result = _RelevanceLabel(label=label, reasoning="test")
     with (
-        patch("app.rag.evaluator.get_settings") as mock_s,
-        patch("app.rag.evaluator.ChatOpenAI") as mock_llm_cls,
+        patch("app.agents.llm_fallback.get_settings") as mock_s,
+        patch("app.rag.evaluator.make_chat_model") as mock_llm_cls,
     ):
         _patch_eval_settings(mock_s)
         mock_llm = MagicMock()
@@ -279,8 +279,8 @@ async def test_evaluate_relevance_llm_label_propagated(label: str) -> None:
 @pytest.mark.asyncio
 async def test_evaluate_relevance_llm_failure_returns_ambiguous() -> None:
     with (
-        patch("app.rag.evaluator.get_settings") as mock_s,
-        patch("app.rag.evaluator.ChatOpenAI") as mock_llm_cls,
+        patch("app.agents.llm_fallback.get_settings") as mock_s,
+        patch("app.rag.evaluator.make_chat_model") as mock_llm_cls,
     ):
         _patch_eval_settings(mock_s)
         mock_llm = MagicMock()

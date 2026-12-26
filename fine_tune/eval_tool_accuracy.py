@@ -442,12 +442,19 @@ def main() -> None:
         default=None,
         help="Base model HuggingFace ID (overrides DPO_BASE_MODEL env var)",
     )
+    parser.add_argument("--run-id", default=None, help="MLflow training run to log gates on")
+    parser.add_argument(
+        "--adapter-version", default=None, help="registered adapter version to tag gates=…"
+    )
     args = parser.parse_args()
     results = evaluate(
         adapter_path=args.adapter,
         output_path=args.output,
         base_model_id=args.base_model,
     )
+    import mlflow_source  # sibling module (MLflow blueprint WP12)
+
+    mlflow_source.log_gate_results(args.run_id, results, args.adapter_version)
 
     print("\n── §6.3.3 Evaluation Summary ──")
     print(f"  tool_invocation_rate:          {results['tool_invocation_rate']:.3f} (target ≥ 0.95)")

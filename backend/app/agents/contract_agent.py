@@ -10,9 +10,16 @@ import logging
 
 from app.agents.graph_state import AgentState
 from app.config import get_settings  # noqa: F401 — imported so tests can patch it
-from app.rag.retriever import retrieve_and_evaluate
+from app.rag.retriever import named_supplier, retrieve_and_evaluate, supplier_names
 
 logger = logging.getLogger(__name__)
+
+#: ``error`` marker: the contracts were not searched, which is not "nothing found".
+SEARCH_UNAVAILABLE = "contract_search_unavailable"
+
+#: Both searches always return their nearest passages, so an empty result means
+#: that the store is unreachable or was never seeded.
+_NOT_SEARCHED = frozenset({"embedding_error", "no_results"})
 
 
 async def contract_agent_node(state: AgentState) -> AgentState:
@@ -35,12 +42,31 @@ async def contract_agent_node(state: AgentState) -> AgentState:
         return {**state, "rag_documents": [], "rag_evaluation": "incorrect"}
 
     try:
-        result = await retrieve_and_evaluate(query, supplier_id=None, top_k=5)
+        names = await supplier_names()
+        result = await retrieve_and_evaluate(
+            query, supplier_id=named_supplier(query, names), top_k=5
+        )
+        documents = [
+            (
+                {**doc, "supplier_name": names[doc["supplier_id"]]}
+                if doc.get("supplier_id") in names
+                else doc
+            )
+            for doc in result.documents
+        ]
         return {
             **state,
-            "rag_documents": result.documents,
+            "rag_documents": documents,
             "rag_evaluation": result.evaluation,
+            "error": (
+                SEARCH_UNAVAILABLE if result.fallback in _NOT_SEARCHED else state.get("error")
+            ),
         }
     except Exception as exc:
         logger.exception("contract_agent retrieve_and_evaluate failed: %s", exc)
-        return {**state, "rag_documents": [], "rag_evaluation": "incorrect"}
+        return {
+            **state,
+            "rag_documents": [],
+            "rag_evaluation": "incorrect",
+            "error": SEARCH_UNAVAILABLE,
+        }

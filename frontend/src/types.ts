@@ -29,6 +29,8 @@ export interface AssistantMessage extends BaseMessage {
   ragDocuments?: RagDocument[] | null
   humanApprovalRequired?: boolean
   decisionId?: string
+  /** MLflow trace of this answer; feedback is posted against it. */
+  traceId?: string
   approvalStatus?: 'pending' | 'approved' | 'rejected'
 }
 

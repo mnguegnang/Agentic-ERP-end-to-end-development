@@ -1,24 +1,4 @@
 # ──────────────────────────────────────────────
-# LaTeX — source and build artefacts
-# (TeX companion docs are stored in docs/ but untracked)
-# ──────────────────────────────────────────────
-*.tex
-*.pdf
-*.aux
-*.log
-*.out
-*.toc
-*.fdb_latexmk
-*.fls
-*.bbl
-*.blg
-*.synctex.gz
-*.nav
-*.snm
-*.vrb
-*.bib
-
-# ──────────────────────────────────────────────
 # Python
 # ──────────────────────────────────────────────
 __pycache__/
@@ -90,22 +70,10 @@ Thumbs.db
 .vscode/launch.json
 
 # ──────────────────────────────────────────────
-# Writing rules
-Anti-AI-writing-rules.md
-prompt-must-do.md
-
-## ──────────────────────────────────────────────
-# docs Improvememts user guide
-docs
-
-TESTING_GUIDE.md
-CLAUDE.md
-
-
-# ──────────────────────────────────────────────
 # Personal test — not part of the public repo
 # ──────────────────────────────────────────────
 backend/tests/integration/test_intent_eval_live.py
 
-# Reliability improvement proposals (local working notes)
-Response_Reliability_Improvements.md
+# MLflow local stores (SQLite file and its artifact root ./mlruns)
+mlflow.db
+mlruns/

@@ -23,6 +23,19 @@
            --judge-col grader_relevant --human-col human_relevant
 
 Re-run 1 and 3 whenever the judge prompt, judge model or generator changes.
+
+Inside MLflow (blueprint WP9; review queues are experimental, MLflow >= 3.14):
+
+       python backend/scripts/judge_validation.py queue \
+           --records evals/results/<run>/records.jsonl --n 60 --reviewer alice --reviewer bob
+       python backend/scripts/judge_validation.py score-assessments \
+           --name retrieval_groundedness --min-kappa 0.60
+
+   `queue` puts a stratified sample of traces in a review queue whose question
+   has the judge's assessment name; reviewers answer it in the MLflow UI.
+   `score-assessments` pairs each trace's HUMAN and LLM_JUDGE assessments of
+   that name. A judge decides anything automatically (WP10) only if kappa is
+   ABOVE --min-kappa (0.60) on at least 30 traces.
 """
 
 from __future__ import annotations
@@ -156,6 +169,82 @@ def _write(sheet: Path, rows: list[dict]) -> None:
         w.writerows(rows)
 
 
+MIN_PAIRED = 30
+
+
+def _as_pass(value: object) -> bool | None:
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    if text in ("yes", "true", "pass", "1"):
+        return True
+    if text in ("no", "false", "fail", "0"):
+        return False
+    return None
+
+
+def paired_assessments(traces: list, name: str) -> tuple[list[bool], list[bool]]:
+    """(judge, human) verdicts for traces that carry both, by assessment name."""
+    judge: list[bool] = []
+    human: list[bool] = []
+    for trace in traces:
+        by_source: dict[str, bool] = {}
+        for a in trace.info.assessments or []:
+            fb = getattr(a, "feedback", None)
+            if a.name != name or fb is None:
+                continue
+            verdict = _as_pass(fb.value)
+            if verdict is not None:
+                by_source[str(a.source.source_type)] = verdict
+        if "HUMAN" in by_source and "LLM_JUDGE" in by_source:
+            judge.append(by_source["LLM_JUDGE"])
+            human.append(by_source["HUMAN"])
+    return judge, human
+
+
+def score_assessments(traces: list, name: str, min_kappa: float | None) -> int:
+    from app.evals.reliability import binary_agreement
+
+    judge, human = paired_assessments(traces, name)
+    if not judge:
+        print(f"no trace carries both a HUMAN and an LLM_JUDGE {name!r} assessment")
+        return 2
+    result = binary_agreement(judge, human)
+    print(json.dumps(result, indent=2))
+    if len(judge) < MIN_PAIRED:
+        print(f"only {len(judge)} paired labels; the gate needs at least {MIN_PAIRED}")
+        return 1 if min_kappa is not None else 0
+    if min_kappa is not None and not result["cohen_kappa"] > min_kappa:
+        print(f"FAIL: kappa {result['cohen_kappa']:.3f} is not above {min_kappa}")
+        return 1
+    return 0
+
+
+def make_queue(trace_ids: list[str], name: str, reviewers: list[str], queue_name: str) -> str:
+    """Review queue whose question is the judge's assessment ``name``."""
+    import mlflow
+    import mlflow.genai.review_queues as rq
+    from mlflow.genai.label_schemas import InputPassFail, create_label_schema, get_label_schema
+
+    experiment_id = mlflow.tracking.fluent._get_experiment_id()
+    try:  # reuse the question across labelling rounds (overwrite is Databricks-only)
+        schema = get_label_schema(name, experiment_id=experiment_id)
+    except Exception:
+        schema = create_label_schema(
+            name,
+            type="feedback",
+            input=InputPassFail(positive_label="yes", negative_label="no"),
+            instruction="Is every claim in the answer supported by the context shown? "
+            "Decide before looking at any judge verdict.",
+            enable_comment=True,
+        )
+    queue = rq.create_review_queue(
+        queue_name, queue_type="custom", users=reviewers, schema_ids=[schema.schema_id]
+    )
+    rq.add_items_to_review_queue(queue.queue_id, item_ids=trace_ids)
+    return str(queue.queue_id)
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -171,7 +260,35 @@ def main() -> int:
     s.add_argument("--judge-col", default="judge_grounded")
     s.add_argument("--human-col", default="human_grounded")
     s.add_argument("--min-kappa", type=float, default=None)
+    q = sub.add_parser("queue")
+    q.add_argument("--records", type=Path, required=True)
+    q.add_argument("--n", type=int, default=60)
+    q.add_argument("--seed", type=int, default=42)
+    q.add_argument("--name", default="retrieval_groundedness")
+    q.add_argument("--reviewer", action="append", required=True)
+    q.add_argument("--queue-name", default="judge-validation")
+    sa = sub.add_parser("score-assessments")
+    sa.add_argument("--name", default="retrieval_groundedness")
+    sa.add_argument("--min-kappa", type=float, default=None)
+    sa.add_argument("--max-traces", type=int, default=1000)
     a = p.parse_args()
+
+    if a.cmd in ("queue", "score-assessments"):
+        from app.mlflow_tracking import init_mlflow_tracing
+
+        if not init_mlflow_tracing():
+            print("Set MLFLOW_TRACKING_URI to the server holding the traces.", file=sys.stderr)
+            return 2
+        import mlflow
+
+        if a.cmd == "score-assessments":
+            traces = mlflow.search_traces(return_type="list", max_results=a.max_traces)
+            return score_assessments(traces, a.name, a.min_kappa)
+        records = [json.loads(line) for line in a.records.read_text().splitlines() if line]
+        picked = _stratified_sample([r for r in records if r.get("trace_id")], a.n, a.seed)
+        queue_id = make_queue([r["trace_id"] for r in picked], a.name, a.reviewer, a.queue_name)
+        print(f"review queue {queue_id}: {len(picked)} traces for {', '.join(a.reviewer)}")
+        return 0
 
     if a.cmd == "export":
         from app.mlflow_tracking import init_mlflow_tracing

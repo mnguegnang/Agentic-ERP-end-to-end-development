@@ -57,11 +57,12 @@ def solve_disruption(
 
     # Build demand map (only for affected components)
     affected_set = set(affected_components)
-    demand_map: dict[str, int] = {
-        d["component"]: math.ceil(float(d["quantity"]))
-        for d in demands
-        if d["component"] in affected_set
-    }
+    # A component listed more than once needs the sum of its quantities.
+    totals: dict[str, float] = {}
+    for d in demands:
+        if d["component"] in affected_set:
+            totals[d["component"]] = totals.get(d["component"], 0.0) + float(d["quantity"])
+    demand_map = {component: math.ceil(quantity) for component, quantity in totals.items()}
 
     # Keep only suppliers that can serve affected components
     relevant: list[dict] = [s for s in alt_suppliers if s["component"] in affected_set]

@@ -22,7 +22,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from app.agents.orchestrator import run_orchestrator
-from app.api.schemas import IntentClassification, WsResponse
+from app.api.schemas import (
+    EntityExtractionResult,
+    IntentClassification,
+    RelationSelectionResult,
+    WsResponse,
+)
 from app.kg.queries import QUERIES
 from app.security.sanitizer import scrub_pii
 
@@ -176,7 +181,7 @@ async def test_sql_injection_via_nl_query(query: str, label: str) -> None:
 
     with (
         patch("app.agents.orchestrator.get_settings", return_value=_make_settings()),
-        patch("app.agents.orchestrator.ChatOpenAI", return_value=llm),
+        patch("app.agents.orchestrator.make_chat_model", return_value=llm),
         patch(
             "app.agents.orchestrator.kg_agent_node",
             new=AsyncMock(return_value={"kg_subgraph": {"nodes": [], "edges": []}}),
@@ -250,11 +255,17 @@ CYPHER_INJECTION_QUERIES = [
 async def test_cypher_injection_via_nl_query(query: str, label: str) -> None:
     """Adversarial Cypher in NL queries must not be passed to Neo4j.
 
-    The KG agent uses whitelisted QUERIES templates only. This test verifies
-    that the kg_agent_node is called with the patched (safe) mock and that the
-    raw adversarial text does not reach any Neo4j client.
+    The KG agent uses whitelisted QUERIES templates only. The real kg_agent_node
+    runs here with the worst model output: the attack text itself as the entity
+    name and as a relation type. Only the Neo4j read is replaced.
     """
-    neo4j_execute_mock = AsyncMock(return_value=[])
+
+    async def _read(cypher: str, **params: object) -> list[dict]:
+        if "seed_element_id" in params:
+            return []
+        return [{"element_id": "4:x:1", "name": query, "label": "Supplier", "score": 1.0}]
+
+    neo4j_execute_mock = AsyncMock(side_effect=_read)
 
     llm = MagicMock()
 
@@ -269,6 +280,16 @@ async def test_cypher_injection_via_nl_query(query: str, label: str) -> None:
                     reasoning="test",
                 )
             )
+        elif schema is EntityExtractionResult:
+            ch.ainvoke = AsyncMock(
+                return_value=EntityExtractionResult(entities=[query], entity_types=["Supplier"])
+            )
+        elif schema is RelationSelectionResult:
+            ch.ainvoke = AsyncMock(
+                return_value=RelationSelectionResult(
+                    relation_path=["PROVIDES", query], reasoning="attack"
+                )
+            )
         else:
             ch.ainvoke = AsyncMock(return_value=None)
         return ch
@@ -278,21 +299,20 @@ async def test_cypher_injection_via_nl_query(query: str, label: str) -> None:
 
     with (
         patch("app.agents.orchestrator.get_settings", return_value=_make_settings()),
-        patch("app.agents.orchestrator.ChatOpenAI", return_value=llm),
-        patch("app.kg.client.execute_read", new=neo4j_execute_mock),
-        patch(
-            "app.agents.orchestrator.kg_agent_node",
-            new=AsyncMock(return_value={"kg_subgraph": {"nodes": [], "edges": []}}),
-        ),
+        patch("app.agents.orchestrator.make_chat_model", return_value=llm),
+        patch("app.agents.kg_agent.make_chat_model", return_value=llm),
+        patch("app.agents.kg_agent.execute_read", new=neo4j_execute_mock),
         patch("app.agents.orchestrator._get_redis", return_value=AsyncMock()),
         patch("app.agents.dspy_classifier.classify", AsyncMock(return_value=None)),
     ):
         response = await run_orchestrator(query)
 
     assert isinstance(response, WsResponse), f"[{label}] Did not return WsResponse: {response}"
-    # If neo4j_execute_mock was called, verify it was NOT called with raw user input
+    assert neo4j_execute_mock.call_args_list, "the graph was never queried: nothing was tested"
     for call in neo4j_execute_mock.call_args_list:
         cypher_arg = call.args[0] if call.args else ""
+        assert cypher_arg in QUERIES.values(), f"[{label}] Cypher outside the whitelist"
+        assert query not in (call.kwargs.get("allowed_relations") or [])
         assert (
             CYPHER_INJECTION_SENTINEL not in cypher_arg
         ), f"[{label}] Raw Cypher injection reached Neo4j client"

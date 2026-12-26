@@ -123,7 +123,7 @@ async def test_synthesize_response_returns_final_response() -> None:
     )
     with (
         patch("app.agents.orchestrator.get_settings") as mock_s,
-        patch("app.agents.orchestrator.ChatOpenAI") as mock_llm_cls,
+        patch("app.agents.orchestrator.make_chat_model") as mock_llm_cls,
     ):
         _patch_settings(mock_s)
         mock_llm = MagicMock()
@@ -142,7 +142,7 @@ async def test_synthesize_response_llm_failure_uses_fallback() -> None:
     state = _base_state(solver_output={"status": "INFEASIBLE"})
     with (
         patch("app.agents.orchestrator.get_settings") as mock_s,
-        patch("app.agents.orchestrator.ChatOpenAI") as mock_llm_cls,
+        patch("app.agents.orchestrator.make_chat_model") as mock_llm_cls,
     ):
         _patch_settings(mock_s)
         mock_llm = MagicMock()
@@ -175,7 +175,7 @@ async def test_run_orchestrator_mcnf_path_returns_ws_response() -> None:
 
     with (
         patch("app.agents.orchestrator.get_settings") as mock_s,
-        patch("app.agents.orchestrator.ChatOpenAI") as mock_llm_cls,
+        patch("app.agents.orchestrator.make_chat_model") as mock_llm_cls,
         patch("app.agents.orchestrator._extract_mcnf_params", AsyncMock(return_value=None)),
         patch(
             "app.agents.orchestrator.kg_agent_node",
@@ -225,7 +225,7 @@ async def test_run_orchestrator_contract_query_path() -> None:
 
     with (
         patch("app.agents.orchestrator.get_settings") as mock_s,
-        patch("app.agents.orchestrator.ChatOpenAI") as mock_llm_cls,
+        patch("app.agents.orchestrator.make_chat_model") as mock_llm_cls,
         patch(
             "app.agents.contract_agent.retrieve_and_evaluate",
             AsyncMock(return_value=mock_crag),
@@ -294,7 +294,7 @@ async def test_run_orchestrator_pauses_on_high_cost_and_resumes_on_approval() ->
 
     with (
         patch("app.agents.orchestrator.get_settings") as mock_s,
-        patch("app.agents.orchestrator.ChatOpenAI") as mock_llm_cls,
+        patch("app.agents.orchestrator.make_chat_model") as mock_llm_cls,
         patch(
             "app.agents.orchestrator._extract_mcnf_params",
             AsyncMock(return_value=mcnf_params),
@@ -318,7 +318,7 @@ async def test_run_orchestrator_pauses_on_high_cost_and_resumes_on_approval() ->
         mock_llm_cls.return_value = mock_llm
 
         # 1. Initial run must PAUSE — pending banner, no synthesized answer.
-        pending = await run_orchestrator("Route 10000 units from A to B")
+        pending = await run_orchestrator("Route 10000 units from A to B at unit cost 5")
 
         assert isinstance(pending, WsResponse)
         assert pending.human_approval_required is True

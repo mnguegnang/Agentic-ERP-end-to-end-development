@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 # NOTE (ADR-002): pyproject.toml is placed at repo root (not backend/) so that
 # `pip install -e ".[dev]"` works from the repo root in CI (actions/checkout
 # deposits code at workspace root). backend/requirements.txt is kept for Docker
-# build context. See Project_Notes.md for rationale.
+# build context.
 # ------------------------------------------------------------------------------
 
 [project]
@@ -15,10 +15,11 @@ version = "0.1.0"
 requires-python = ">=3.11,<3.13"
 dependencies = [
     # Web framework
-    "fastapi==0.115.6",
+    "fastapi==0.140.0",
+    "starlette==1.3.1",  # pinned: FastAPI alone would accept vulnerable versions
     "uvicorn[standard]==0.34.0",
     # Config / validation
-    "pydantic==2.10.4",
+    "pydantic==2.14.4",  # mcp 1.30 needs >=2.11
     "pydantic-settings==2.7.1",
     "pyyaml>=6.0.0",
     # Database
@@ -28,17 +29,14 @@ dependencies = [
     "pgvector==0.3.6",
     "alembic==1.14.0",
     # LangGraph + LangChain
-    "langgraph==0.2.60",
-    "langchain-core==0.3.28",
-    "langchain-openai==0.2.14",
-    "langchain-community==0.3.13",
-    # Quota-exhaustion fallback LLM (Claude Haiku) — 0.3.0 pinned because it's
-    # the newest release still compatible with langchain-core==0.3.28 without
-    # forcing a langsmith bump (later releases need langchain-core>=0.3.30+).
-    "langchain-anthropic==0.3.0",
-    "langsmith==0.2.10",
+    "langgraph==1.3.6",
+    "langchain-core==1.9.6",
+    "langchain-openai==1.8.11",
+    # Quota-exhaustion fallback LLM (Claude Haiku)
+    "langchain-anthropic==1.9.3",
+    "langsmith==0.18.3",
     # MCP
-    "mcp==1.5.0",
+    "mcp==1.30.0",
     # OR Solvers
     "ortools==9.12.4544",
     "cvxpy==1.6.0",
@@ -47,18 +45,17 @@ dependencies = [
     # Graph DB
     "neo4j==5.27.0",
     # RAG / Embeddings
-    "sentence-transformers==3.3.1",
+    "sentence-transformers==6.3.0",
     "rank-bm25==0.2.2",
     # Cache
     "redis==5.2.1",
     # Security
-    "pyjwt==2.10.1",
+    "pyjwt==2.15.1",
     "passlib[bcrypt]==1.7.4",
     # Observability
-    "opentelemetry-api==1.29.0",
-    "opentelemetry-sdk==1.29.0",
-    "opentelemetry-instrumentation-fastapi==0.50b0",
-    "mlflow>=3.18.0",
+    "opentelemetry-api==1.46.2",
+    "opentelemetry-sdk==1.46.2",
+    "mlflow==3.18.0",
 ]
 
 [project.optional-dependencies]
@@ -93,6 +90,7 @@ pythonpath = ["backend"]  # exposes app.* and scripts.* packages
 markers = [
     "slow: long-running tests excluded from the per-PR integration job",
     "live_llm: hits the real LLM API (cost); run nightly or pre-release",
+    "mlflow: uses a real local MLflow tracking store (temp SQLite); no server, no LLM",
 ]
 
 # ------------------------------------------------------------------------------

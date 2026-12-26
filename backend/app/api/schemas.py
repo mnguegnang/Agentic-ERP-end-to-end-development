@@ -26,6 +26,11 @@ class WsMessage(BaseModel):
         max_length=64,
         description="Client-generated id, echoed on the reply and used to stop this request",
     )
+    conversation_id: str | None = Field(
+        default=None,
+        max_length=64,
+        description="Client-generated id of the visible conversation (MLflow session id)",
+    )
 
 
 class WsResponse(BaseModel):
@@ -44,6 +49,8 @@ class WsResponse(BaseModel):
     error: str | None = None  # error message if orchestrator raised an exception
     # Diagnostic: numeric grounding check of the synthesized answer (P2).
     answer_check: dict | None = None
+    # MLflow trace of this request; the client posts feedback against it.
+    trace_id: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -191,7 +198,9 @@ class SolveMeioInput(BaseModel):
     """Input schema for the solve_meio_gsm tool (multi-echelon inventory)."""
 
     stages: list[MeioStage] = Field(..., min_length=1)
-    service_level: float = Field(default=0.95, gt=0, lt=1, description="Target fill rate")
+    service_level: float = Field(
+        default=0.95, ge=0.5, lt=1, description="Target service level (0.5 up to, not including, 1)"
+    )
 
     @model_validator(mode="after")
     def _check_predecessors_form_a_dag(self) -> SolveMeioInput:

@@ -282,11 +282,25 @@ def _run_compile(dspy, evaluate, program, trainset, optimizer_name, dry_run, aut
 
 
 def main() -> int:
+    """Compile, then always close the MLflow compile run (blueprint WP11)."""
+    status = "FAILED"
+    try:
+        code = _main()
+        status = "FINISHED" if code == 0 else "FAILED"
+        return code
+    finally:
+        from app.agents import dspy_registry
+
+        dspy_registry.end_compile_run(status)
+
+
+def _main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--llm",
         choices=["gpt", "haiku"],
-        default="gpt",
+        # Haiku serves requests since decision D0 (GitHub Models retired): compile for it.
+        default="haiku",
         help=(
             "Model for the ENTIRE run — baseline eval, optimization, and final "
             "eval all use this one model (a DSPy-compiled prompt is tuned for a "
@@ -385,6 +399,20 @@ def main() -> int:
     trainset, devset = _load_examples()
     logger.info("Dataset: %d train / %d dev", len(trainset), len(devset))
 
+    from app.agents import dspy_registry
+
+    if dspy_registry.start_compile_run(
+        {
+            "llm": args.llm,
+            "optimizer": args.optimizer,
+            "auto": args.auto,
+            "train_size": len(trainset),
+            "dev_size": len(devset),
+            "dry_run": args.dry_run,
+        }
+    ):
+        logger.info("MLflow: compile run open; DSPy optimizer autologging on")
+
     dspy.configure(lm=active_lm)
     logger.info(
         "Compiling on %s (optimizer=%s, auto=%s, num_threads=%d)",
@@ -431,6 +459,7 @@ def main() -> int:
 
     baseline_pct = _score_value(baseline)
     compiled_pct = _score_value(score)
+    dspy_registry.log_compile_metrics(baseline_pct, compiled_pct)
     print(
         "\n" + "=" * 72 + f"\n  DSPy compile result — {provider}\n"
         f"    baseline (uncompiled) : {baseline_pct:.1f}%\n"
@@ -459,6 +488,13 @@ def main() -> int:
 
     compiled.save(str(ARTIFACT_PATH))
     logger.info("Saved compiled program → %s", ARTIFACT_PATH)
+    version = dspy_registry.log_compiled(compiled, llm=args.llm)
+    if version:
+        print(
+            f"Registered {dspy_registry.MODEL_NAME} v{version} (no alias moved). Promote after "
+            "reviewing the CV result:  python backend/scripts/promote_intent_classifier.py "
+            f"{version}"
+        )
     logger.info(
         "Compiled with %s — serve on the SAME model for the artifact to behave "
         "as optimized. The orchestrator loads it automatically; verify with:  "

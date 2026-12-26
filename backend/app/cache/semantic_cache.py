@@ -40,6 +40,9 @@ from redis.commands.search.indexDefinition import IndexDefinition, IndexType
 from redis.commands.search.query import Query
 from redis.exceptions import ResponseError
 
+from app.observability.request_context import update_trace
+from app.observability.spans import set_current_attribute
+
 logger = logging.getLogger(__name__)
 
 _RESP_PREFIX = "cache:resp:"
@@ -62,6 +65,12 @@ def escape_tag(value: str) -> str:
     punctuation, but it must be escaped in queries.
     """
     return _TAG_SPECIAL.sub(r"\\\1", value)
+
+
+def _record_level(level: str) -> None:
+    """Note which cache level answered, on the lookup span and the trace (WP4)."""
+    set_current_attribute("cache.level", level)
+    update_trace(metadata={"cache.level": level})
 
 
 @dataclass(frozen=True)
@@ -90,17 +99,30 @@ PUBLIC_SCOPE = CacheScope()
 
 _NUMBER_RE = re.compile(r"\d+(?:\.\d+)?")
 _CODE_RE = re.compile(r"\b[A-Za-z0-9]+-[A-Za-z0-9-]+\b")
+#: Words that reverse or bound a question. Embeddings barely see them: "expiring
+#: before June" and "expiring after June" have a cosine of 0.989 (BGE-large).
+_POLARITY_RE = re.compile(
+    r"\b(?:not|no|never|cannot|without|with|except|excluding|including|before|after|until|since"
+    r"|above|below|over|under|more|less|fewer|most|least|at least|at most|minimum|maximum"
+    r"|min|max|highest|lowest|cheapest|earliest|latest|first|last|increase|decrease"
+    r"|upstream|downstream)\b|n['’]t\b",
+    re.IGNORECASE,
+)
 
 
-def _discriminating_tokens(text: str) -> tuple[tuple[str, ...], frozenset[str]]:
-    """Return (sorted number multiset, entity-code set) for ``text``."""
-    numbers = tuple(sorted(_NUMBER_RE.findall(text)))
+def _discriminating_tokens(text: str) -> tuple[tuple[str, ...], frozenset[str], tuple[str, ...]]:
+    """Return (numbers in order, entity-code set, sorted polarity words) for ``text``.
+
+    The order of the numbers counts: "machine 1 for 3 hours" is not "3 for 1".
+    """
+    numbers = tuple(_NUMBER_RE.findall(text))
     codes = frozenset(m.lower() for m in _CODE_RE.findall(text))
-    return numbers, codes
+    polarity = tuple(sorted(m.lower() for m in _POLARITY_RE.findall(text)))
+    return numbers, codes, polarity
 
 
 def _tokens_compatible(a: str, b: str) -> bool:
-    """True when two queries share the same numbers and entity codes."""
+    """True when two queries share the same numbers, entity codes and polarity words."""
     return _discriminating_tokens(a) == _discriminating_tokens(b)
 
 
@@ -183,6 +205,7 @@ class SemanticCache:
             digest = self._digest(query)
             data = await self.redis.get(f"{_RESP_PREFIX}{scope.key}:{digest}")
             if data:
+                _record_level("exact")
                 return json.loads(data)
             return await self._semantic_get(query, scope)
         except Exception as exc:
@@ -214,13 +237,14 @@ class SemanticCache:
                 break  # sorted by distance: the rest are further away
             cached_query = _text(getattr(doc, "q", ""))
             # Lexical guard: a high cosine is not enough — the discriminating
-            # tokens (numbers, entity codes) must match, or a parametric query
+            # tokens (numbers, codes, polarity) must match, or a parametric query
             # would be answered from a different parameter's cached result.
             if not (cached_query and _tokens_compatible(query, cached_query)):
                 continue
             data = await self.redis.get(f"{_RESP_PREFIX}{scope.key}:{_text(doc.digest)}")
             if data:
                 logger.info("semantic cache hit (cosine=%.3f)", cosine)
+                _record_level("semantic")
                 return json.loads(data)
         return None
 

@@ -10,6 +10,7 @@ import logging
 
 from mcp.server.fastmcp import FastMCP
 
+from app.agents.kg_agent import best_match
 from app.kg.client import execute_read
 from app.kg.queries import QUERIES
 from app.kg.schema import (
@@ -49,17 +50,24 @@ async def traverse_supply_network(
         term=seed_entity,
         limit=5,
     ) or await execute_read(QUERIES["resolve_entity_fallback"], term=seed_entity, limit=5)
-    if not candidates:
-        return {"error": f"no node matches {seed_entity!r}", "nodes": [], "edges": [], "paths": []}
+    seed = best_match(seed_entity, candidates)
+    if seed is None:
+        return {
+            "error": f"no node matches {seed_entity!r}",
+            "seed_candidates": candidates,
+            "nodes": [],
+            "edges": [],
+            "paths": [],
+        }
     rows = await execute_read(
         QUERIES["traverse_supply_network"],
-        seed_element_id=candidates[0]["element_id"],
+        seed_element_id=seed["element_id"],
         max_depth=depth,
         allowed_relations=safe_path,
         limit=50,
     )
     return {
-        "seed": candidates[0],
+        "seed": seed,
         "seed_candidates": candidates,
         "nodes": [],
         "edges": [],

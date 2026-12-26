@@ -111,7 +111,7 @@ async def test_classify_intent_high_confidence() -> None:
     )
     with (
         patch("app.agents.orchestrator.get_settings") as mock_settings,
-        patch("app.agents.orchestrator.ChatOpenAI") as mock_llm_cls,
+        patch("app.agents.orchestrator.make_chat_model") as mock_llm_cls,
         # llm_classify_intent tries the DSPy-compiled classifier first; force
         # it to opt out so this stays deterministic regardless of whether a
         # compiled_intent_classifier.json happens to exist on disk.
@@ -143,7 +143,7 @@ async def test_classify_intent_low_confidence_sets_unclear() -> None:
     )
     with (
         patch("app.agents.orchestrator.get_settings") as mock_settings,
-        patch("app.agents.orchestrator.ChatOpenAI") as mock_llm_cls,
+        patch("app.agents.orchestrator.make_chat_model") as mock_llm_cls,
         # llm_classify_intent tries the DSPy-compiled classifier first; force
         # it to opt out so this stays deterministic regardless of whether a
         # compiled_intent_classifier.json happens to exist on disk.
@@ -167,7 +167,7 @@ async def test_classify_intent_llm_failure_returns_unclear() -> None:
     """LLM call failure falls back to intent='unclear', confidence=0.0."""
     with (
         patch("app.agents.orchestrator.get_settings") as mock_settings,
-        patch("app.agents.orchestrator.ChatOpenAI") as mock_llm_cls,
+        patch("app.agents.orchestrator.make_chat_model") as mock_llm_cls,
         # llm_classify_intent tries the DSPy-compiled classifier first; force
         # it to opt out so this stays deterministic regardless of whether a
         # compiled_intent_classifier.json happens to exist on disk.

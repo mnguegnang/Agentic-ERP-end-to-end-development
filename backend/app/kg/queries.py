@@ -11,19 +11,35 @@ QUERIES: dict[str, str] = {
     # The seed is resolved first (resolve_entity) and bound by element id.
     # The pattern bound stays a literal (schema.MAX_TRAVERSAL_DEPTH); the
     # caller's validated depth is a parameter in the WHERE clause.
+    # Relations are followed downstream and upstream: "which suppliers provide X"
+    # starts from X and needs the incoming edges. Each edge is returned once, in
+    # its real direction, nearest to the seed first, so LIMIT cuts distant facts.
     "traverse_supply_network": """
         MATCH (s) WHERE elementId(s) = $seed_element_id
-        MATCH path = (s)-[r*1..4]->(n)
-        WHERE length(path) <= $max_depth
-          AND all(rel IN relationships(path) WHERE type(rel) IN $allowed_relations)
-        WITH nodes(path) AS ns, relationships(path) AS rs
+        CALL {
+          WITH s
+          MATCH path = (s)-[*1..4]->()
+          WHERE length(path) <= $max_depth
+            AND all(rel IN relationships(path) WHERE type(rel) IN $allowed_relations)
+          RETURN relationships(path) AS rs
+          UNION
+          WITH s
+          MATCH path = (s)<-[*1..4]-()
+          WHERE length(path) <= $max_depth
+            AND all(rel IN relationships(path) WHERE type(rel) IN $allowed_relations)
+          RETURN relationships(path) AS rs
+        }
         UNWIND range(0, size(rs)-1) AS i
+        WITH rs[i] AS rel, min(i) AS hop
+        WITH type(rel) AS rel_type, hop, startNode(rel) AS a, endNode(rel) AS b
         RETURN
-          coalesce(ns[i].name, labels(ns[i])[0] + '-' + toString(ns[i].id))   AS from_name,
-          labels(ns[i])[0]                                                     AS from_label,
-          type(rs[i])                                                          AS rel_type,
-          coalesce(ns[i+1].name, labels(ns[i+1])[0] + '-' + toString(ns[i+1].id)) AS to_name,
-          labels(ns[i+1])[0]                                                   AS to_label
+          coalesce(a.name, labels(a)[0] + '-' + toString(a.id)) AS from_name,
+          labels(a)[0]                                          AS from_label,
+          rel_type,
+          coalesce(b.name, labels(b)[0] + '-' + toString(b.id)) AS to_name,
+          labels(b)[0]                                          AS to_label,
+          hop + 1                                               AS hop
+        ORDER BY hop, rel_type, from_name, to_name
         LIMIT $limit
     """,
     # Ranked candidates from the full-text index; an exact name match first.

@@ -64,7 +64,7 @@ class TestWebSocketEndpoint:
         assert resp.status_code == 200
         assert resp.json()["status"] == "ok"
 
-    def test_ws_accepts_connection(self) -> None:
+    def test_ws_accepts_connection(self, analyst_chat: str) -> None:
         """WebSocket at /ws/chat should accept without error."""
 
         async def _mock_chain(query: str):
@@ -74,7 +74,7 @@ class TestWebSocketEndpoint:
 
         with patch("app.api.routes_chat.run_orchestrator", _mock_chain):
             client = TestClient(app)
-            with client.websocket_connect("/ws/chat") as ws:
+            with client.websocket_connect(analyst_chat) as ws:
                 ws.send_json({"role": "user", "content": "ping"})
                 resp = ws.receive_json()
 
@@ -82,17 +82,17 @@ class TestWebSocketEndpoint:
         assert resp["content"] == "pong"
         assert resp["tool_used"] is None
 
-    def test_ws_invalid_json_returns_error_message(self) -> None:
+    def test_ws_invalid_json_returns_error_message(self, analyst_chat: str) -> None:
         """Malformed JSON should produce a graceful 'Invalid message format' reply."""
         client = TestClient(app)
-        with client.websocket_connect("/ws/chat") as ws:
+        with client.websocket_connect(analyst_chat) as ws:
             ws.send_text("NOT_VALID_JSON{{")
             resp = ws.receive_json()
 
         assert resp["role"] == "assistant"
         assert "Invalid message format" in resp["content"]
 
-    def test_ws_returns_solver_result_when_tool_used(self, monkeypatch) -> None:
+    def test_ws_returns_solver_result_when_tool_used(self, monkeypatch, analyst_chat: str) -> None:
         """When chain calls solve_mcnf, solver_result and tool_used are forwarded."""
         solver_payload = {
             "status": "OPTIMAL",
@@ -112,7 +112,7 @@ class TestWebSocketEndpoint:
 
         monkeypatch.setattr("app.api.routes_chat.run_orchestrator", _mock_chain)
         client = TestClient(app)
-        with client.websocket_connect("/ws/chat") as ws:
+        with client.websocket_connect(analyst_chat) as ws:
             ws.send_json({"role": "user", "content": "Route 50 units A to B"})
             resp = ws.receive_json()
 
@@ -138,7 +138,7 @@ class TestBaselineChainDirect:
         """LLM answers without calling a tool → WsResponse with content set."""
         with (
             patch("app.chains.baseline_chain.get_settings") as mock_settings_fn,
-            patch("app.chains.baseline_chain.ChatOpenAI") as mock_llm_cls,
+            patch("app.chains.baseline_chain.make_chat_model") as mock_llm_cls,
         ):
             _patch_settings(mock_settings_fn)
             mock_instance = MagicMock()
@@ -178,7 +178,7 @@ class TestBaselineChainDirect:
 
         with (
             patch("app.chains.baseline_chain.get_settings") as mock_settings_fn,
-            patch("app.chains.baseline_chain.ChatOpenAI") as mock_llm_cls,
+            patch("app.chains.baseline_chain.make_chat_model") as mock_llm_cls,
         ):
             _patch_settings(mock_settings_fn)
             mock_instance = MagicMock()
@@ -211,7 +211,7 @@ class TestBaselineChainDirect:
         """If the LLM requests a non-existent tool, the chain handles it gracefully."""
         with (
             patch("app.chains.baseline_chain.get_settings") as mock_settings_fn,
-            patch("app.chains.baseline_chain.ChatOpenAI") as mock_llm_cls,
+            patch("app.chains.baseline_chain.make_chat_model") as mock_llm_cls,
         ):
             _patch_settings(mock_settings_fn)
             mock_instance = MagicMock()

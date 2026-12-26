@@ -310,6 +310,13 @@ def main() -> None:
         action="store_true",
         help="Generate synthetic pairs and save to disk (no LangSmith needed; for smoke tests)",
     )
+    parser.add_argument(
+        "--source",
+        choices=("langsmith", "mlflow"),
+        default="langsmith",
+        help="mlflow: build pairs from MLflow traces + human assessments (needs "
+        "MLFLOW_TRACKING_URI); eval-set queries are excluded",
+    )
     args = parser.parse_args()
 
     if args.use_synthetic:
@@ -330,10 +337,15 @@ def main() -> None:
         logger.info("Dry-run complete. No data written to disk.")
         return
 
-    runs = fetch_langsmith_runs(
-        project=args.project,
-        min_runs=args.min_pairs,
-    )
+    if args.source == "mlflow":
+        import mlflow_source  # sibling module (MLflow blueprint WP12)
+
+        runs = mlflow_source.fetch_mlflow_runs()
+    else:
+        runs = fetch_langsmith_runs(
+            project=args.project,
+            min_runs=args.min_pairs,
+        )
     pairs = build_preference_pairs(runs)
 
     if len(pairs) < args.min_pairs:

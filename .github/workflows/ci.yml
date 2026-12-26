@@ -167,6 +167,26 @@ jobs:
           name: integration-test-results
           path: test-results/integration.xml
 
+      # MLflow blueprint WP14: behaviour regressions scored by MLflow (mocked LLM,
+      # no quota) into a throwaway SQLite store, kept as an artifact on failure so
+      # the traces can be opened with `mlflow ui --backend-store-uri sqlite:///...`.
+      - name: MLflow regression suite (@mlflow.test)
+        env:
+          MLFLOW_TRACKING_URI: sqlite:///${{ runner.temp }}/mlflow.db
+          MLFLOW_DISABLE_AGENT_HINT: "1"
+          MLFLOW_GENAI_EVAL_MAX_WORKERS: "1"
+          MOCK_LLM: "true"
+        run: |
+          pytest -p mlflow.pytest.plugin backend/tests/regression -v --tb=short
+          pytest -m mlflow backend/tests/integration -v --tb=short
+
+      - name: Upload MLflow store on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mlflow-store
+          path: ${{ runner.temp }}/mlflow.db
+
   # ──────────────────────────────────────────────────────────────────────────
   # JOB 4 — Red-team security tests (Blueprint §5.1.3, §6.6)
   # Runs prompt injection, SQL/Cypher injection, and promptfoo adversarial suite.

@@ -174,9 +174,13 @@ async def test_strict_schema_mode_is_config_gated(method: str, expected: bool) -
     llm, _ = _structured(SolveVrpInput.model_validate(_VRP_OK))
     settings = MagicMock()
     settings.llm_structured_output_method = method
+    # Strict JSON schema applies to an OpenAI-compatible primary (Anthropic: tool calling).
+    settings.llm_provider = "openai_compatible"
+    settings.llm_via_gateway = False
     with (
         patch("app.agents.orchestrator._make_llm", return_value=llm),
         patch("app.agents.orchestrator.get_settings", return_value=settings),
+        patch("app.agents.llm_factory.get_settings", return_value=settings),
     ):
         await _extract_solver_params("q", SolveVrpInput, "extract")
     kwargs = llm.with_structured_output.call_args.kwargs

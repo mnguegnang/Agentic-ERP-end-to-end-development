@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from dataclasses import dataclass
 
@@ -22,6 +23,9 @@ from rank_bm25 import BM25Okapi
 from sentence_transformers import SentenceTransformer
 
 from app.config import get_settings
+from app.observability.request_context import mark_degraded
+from app.observability.spans import set_current_attribute, tool_span
+from app.observability.spans import span as span_of
 from app.rag.contextualizer import contextualized_text
 from app.rag.evaluator import (
     AMBIGUOUS,
@@ -31,7 +35,9 @@ from app.rag.evaluator import (
     evaluate_relevance_batch,
     rewrite_query,
 )
+from app.rag.reranker import _MODEL_NAME as _RERANKER_MODEL
 from app.rag.reranker import rerank
+from app.rag.topk import effective_top_k
 
 logger = logging.getLogger(__name__)
 
@@ -45,12 +51,35 @@ _embedder: SentenceTransformer | None = None
 # proportionally if the corpus grows large enough for approximate search to pay off.
 _IVFFLAT_PROBES = 100
 
+#: RRF smoothing constant (Cormack et al.), recorded on the crag.rrf span.
+_RRF_K = 60
+
 
 def _get_embedder() -> SentenceTransformer:
     global _embedder
     if _embedder is None:
         _embedder = SentenceTransformer(_EMBED_MODEL_NAME)
     return _embedder
+
+
+def _doc_ids(docs: list[dict]) -> list[str]:
+    return [str(d.get("id", d.get("chunk_id", "?"))) for d in docs]
+
+
+def _ids_and_scores(docs: list[dict]) -> dict[str, list]:
+    """Span payload for a search step: ids and scores, never chunk text."""
+    return {"ids": _doc_ids(docs), "scores": [d.get("score") for d in docs]}
+
+
+def _as_document(doc: dict) -> dict:
+    chunk_id = doc.get("id", doc.get("chunk_id"))
+    return {
+        "page_content": doc.get("chunk_text", doc.get("content", "")),
+        "metadata": {
+            "doc_uri": f"contract:{doc.get('contract_id')}#chunk:{chunk_id}",
+            "chunk_id": chunk_id,
+        },
+    }
 
 
 @dataclass
@@ -218,6 +247,57 @@ async def _build_bm25_corpus(
         return [], None
 
 
+# ---------------------------------------------------------------------------
+# Supplier named in the question. Contracts share one template, and only the
+# first passage of each names its supplier, so without this filter the search
+# returns the right clause of the wrong contract (evaluation 2026-12-23, K4).
+# ---------------------------------------------------------------------------
+_SUPPLIER_CACHE: tuple[float, dict[int, str]] | None = None
+_LEGAL_FORM = re.compile(
+    r"[\s,]+(?:gmbh|ab|ag|kg|co|corp|corporation|inc|ltd|limited|llc|plc|sa|srl|bv|nv)\.?$",
+    re.IGNORECASE,
+)
+
+
+async def supplier_names() -> dict[int, str]:
+    """Suppliers that have a contract, by id; cached, and empty when Postgres is down."""
+    global _SUPPLIER_CACHE
+    if _SUPPLIER_CACHE and time.monotonic() - _SUPPLIER_CACHE[0] < _BM25_CACHE_TTL_SECONDS:
+        return _SUPPLIER_CACHE[1]
+    try:
+        dsn = get_settings().database_url.replace("postgresql+asyncpg://", "postgresql://")
+        conn = await asyncpg.connect(dsn)
+        try:
+            rows = await conn.fetch(
+                "SELECT DISTINCT c.supplier_id, v.name FROM supply_chain.contracts c "
+                "JOIN purchasing.vendor v ON v.business_entity_id = c.supplier_id"
+            )
+        finally:
+            await conn.close()
+    except Exception as exc:
+        logger.warning("supplier names unavailable, searching all contracts: %s", exc)
+        return {}
+    names = {int(r["supplier_id"]): str(r["name"]) for r in rows}
+    if names:
+        _SUPPLIER_CACHE = (time.monotonic(), names)
+    return names
+
+
+def named_supplier(query: str, names: dict[int, str]) -> int | None:
+    """Id of the one supplier the question names, with or without its legal form.
+
+    None when no supplier or more than one is named: a comparison needs both.
+    """
+
+    def mentioned(name: str) -> bool:
+        return re.search(rf"(?<!\w){re.escape(name)}(?!\w)", query, re.IGNORECASE) is not None
+
+    found = {sid for sid, name in names.items() if mentioned(name)}
+    if not found:
+        found = {sid for sid, name in names.items() if mentioned(_LEGAL_FORM.sub("", name))}
+    return found.pop() if len(found) == 1 else None
+
+
 def _bm25_search(
     query: str,
     meta: list[dict],
@@ -239,8 +319,7 @@ async def _hybrid_retrieve(
     """Embed → dense + sparse → RRF → rerank.  None signals an embedding error."""
     s = get_settings()
     rag_cfg = s.rag_config
-    dense_k: int = int(rag_cfg.get("top_k_dense", top_k * 2))
-    sparse_k: int = int(rag_cfg.get("top_k_sparse", top_k * 2))
+    dense_k, sparse_k = effective_top_k(rag_cfg, top_k)
 
     # 1. Embed query
     try:
@@ -254,22 +333,60 @@ async def _hybrid_retrieve(
         return None
 
     # 2. Dense (pgvector) + sparse-corpus load in parallel via asyncio.gather
-    dense_task = _pgvector_search(query_vec, supplier_id, dense_k, s.database_url)
+    async def _dense() -> list[dict]:
+        with tool_span(
+            "crag.dense_search",
+            inputs={"vector_length": len(query_vec), "top_k": dense_k},
+            attributes={"ivfflat.probes": _IVFFLAT_PROBES},
+        ) as span:
+            found = await _pgvector_search(query_vec, supplier_id, dense_k, s.database_url)
+            span.set_outputs(_ids_and_scores(found))
+            return found
+
+    dense_task = _dense()
     corpus_task = _load_bm25_corpus(supplier_id, s.database_url)
     dense_results, (bm25_meta, bm25_index) = await asyncio.gather(dense_task, corpus_task)
 
     # 3. BM25 sparse search
     sparse_results: list[dict] = []
     if bm25_index is not None and bm25_meta:
-        sparse_results = await asyncio.to_thread(
-            _bm25_search, query, bm25_meta, bm25_index, sparse_k
-        )
+        with tool_span("crag.bm25_search", inputs={"top_k": sparse_k}) as span:
+            sparse_results = await asyncio.to_thread(
+                _bm25_search, query, bm25_meta, bm25_index, sparse_k
+            )
+            span.set_outputs({"ids": _doc_ids(sparse_results)})
 
     # 4. RRF fusion
-    fused = reciprocal_rank_fusion(dense_results, sparse_results)
+    with span_of(
+        "crag.rrf",
+        "TASK",
+        inputs={"dense": len(dense_results), "sparse": len(sparse_results)},
+        attributes={"rrf.k": _RRF_K},
+    ) as span:
+        fused = reciprocal_rank_fusion(dense_results, sparse_results, k=_RRF_K)
+        span.set_outputs({"ids": _doc_ids(fused)})
+
+    # The dense query does not return the context prefix; the reranker reads it.
+    prefixes = {str(m.get("id")): m.get("context_prefix") for m in bm25_meta}
+    fused = [
+        (
+            {**doc, "context_prefix": prefixes[str(doc.get("id"))]}
+            if prefixes.get(str(doc.get("id")))
+            else doc
+        )
+        for doc in fused
+    ]
 
     # 5. CrossEncoder re-rank
-    return await asyncio.to_thread(rerank, query, fused, top_k)
+    with span_of(
+        "crag.rerank",
+        "RERANKER",
+        inputs={"candidate_ids": _doc_ids(fused)},
+        attributes={"reranker.model": _RERANKER_MODEL},
+    ) as span:
+        reranked: list[dict] = await asyncio.to_thread(rerank, query, fused, top_k)
+        span.set_outputs({"ids": _doc_ids(reranked)})
+        return reranked
 
 
 async def _evaluate_documents(query: str, reranked: list[dict]) -> CRAGResult | None:
@@ -278,7 +395,9 @@ async def _evaluate_documents(query: str, reranked: list[dict]) -> CRAGResult | 
     Unlike top-1 gating, one bad top hit no longer discards good chunks below
     it, and irrelevant chunks are dropped instead of riding along to synthesis.
     """
-    labels = await evaluate_relevance_batch(query, reranked)
+    with span_of("crag.relevance_gate", "EVALUATOR", inputs={"ids": _doc_ids(reranked)}) as span:
+        labels = await evaluate_relevance_batch(query, reranked)
+        span.set_outputs({doc_id: label for doc_id, label in zip(_doc_ids(reranked), labels)})
     kept = [doc for doc, label in zip(reranked, labels) if label != INCORRECT]
     if not kept:
         return None
@@ -292,7 +411,23 @@ async def retrieve_and_evaluate(
     top_k: int = 5,
 ) -> CRAGResult:
     """Full CRAG pipeline (Blueprint §4.4): hybrid retrieval → per-document
-    relevance gate → one corrective query-rewrite retry before giving up."""
+    relevance gate → one corrective query-rewrite retry before giving up.
+
+    Traced as a TOOL span (not RETRIEVER: MLflow's RAG judges score every
+    RETRIEVER span, and ``synthesis_context`` must stay the only one); its
+    outputs use the Document shape so the UI renders the kept chunks.
+    """
+    with tool_span("crag.retrieve", inputs={"query": query, "supplier_id": supplier_id}) as span:
+        result = await _retrieve_and_evaluate(query, supplier_id, top_k)
+        span.set_outputs([_as_document(doc) for doc in result.documents])
+        span.set_attribute("crag.evaluation", result.evaluation)
+        span.set_attribute("crag.fallback", result.fallback or "none")
+        if result.fallback in ("embedding_error", "no_answer"):
+            mark_degraded(f"crag_{result.fallback}")
+        return result
+
+
+async def _retrieve_and_evaluate(query: str, supplier_id: int | None, top_k: int) -> CRAGResult:
     reranked = await _hybrid_retrieve(query, supplier_id, top_k)
     if reranked is None:
         return CRAGResult(documents=[], evaluation=INCORRECT, fallback="embedding_error")
@@ -307,6 +442,7 @@ async def retrieve_and_evaluate(
     rewritten = await rewrite_query(query)
     if rewritten:
         logger.info("CRAG corrective rewrite: %r → %r", query, rewritten)
+        set_current_attribute("crag.rewritten_query", rewritten)
         reranked_retry = await _hybrid_retrieve(rewritten, supplier_id, top_k)
         if reranked_retry:
             # Relevance is judged against the user's original question.

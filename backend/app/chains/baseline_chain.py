@@ -21,8 +21,8 @@ import logging
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import StructuredTool
-from langchain_openai import ChatOpenAI
 
+from app.agents.llm_factory import make_chat_model
 from app.api.schemas import Arc, Commodity, SolveMcnfInput, WsResponse
 from app.config import get_settings
 from app.solvers.mcnf import solve_mcnf
@@ -114,14 +114,7 @@ async def run_baseline_chain(query: str) -> WsResponse:
     """
     settings = get_settings()
 
-    llm = ChatOpenAI(
-        model=settings.llm_model,
-        base_url=settings.llm_base_url,
-        api_key=settings.github_token,  # type: ignore[arg-type]
-        temperature=settings.llm_temperature,
-        max_tokens=settings.llm_max_tokens,  # type: ignore[call-arg]
-        **settings.llm_request_kwargs,
-    )
+    llm = make_chat_model(settings.llm_max_tokens)
     tool = _make_solve_mcnf_tool()
     llm_with_tools = llm.bind_tools([tool])
 

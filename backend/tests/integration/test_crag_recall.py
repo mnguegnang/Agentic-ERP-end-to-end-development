@@ -11,7 +11,8 @@ Pipeline under test (mocked DB + embedding):
 
 Architecture:
     - dense retrieval (pgvector) → mocked to return known ground-truth chunks
-    - sparse retrieval (BM25) → uses real BM25Okapi over injected corpus
+    - sparse retrieval (BM25) → disabled here; tested on the real contracts in
+      tests/unit/test_contract_search.py
     - RRF fusion (k=60) → real implementation
     - CrossEncoder rerank → mocked (returns identity ranking)
     - LLM CRAG evaluator → mocked to return "correct" for relevant chunks
@@ -28,6 +29,16 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from app.rag.retriever import CRAGResult, reciprocal_rank_fusion
+
+
+@pytest.fixture(autouse=True)
+def _no_embedding_model():
+    """The dense results are mocked, so the 1.3 GB embedding model is not needed."""
+    embedder = MagicMock()
+    embedder.encode.return_value.tolist.return_value = [0.0] * 1024
+    with patch("app.rag.retriever._get_embedder", return_value=embedder):
+        yield
+
 
 # ---------------------------------------------------------------------------
 # Ground-truth dataset — 5 contract queries with known answer sections
@@ -227,9 +238,9 @@ async def test_crag_recall_at_5_per_query(tc: CRAGTestCase) -> None:
         # Mock CrossEncoder reranker (identity — preserves RRF order)
         patch(
             "app.rag.retriever.rerank",
-            side_effect=lambda query, docs, **kw: sorted(
+            side_effect=lambda query, docs, top_k: sorted(
                 docs, key=lambda d: d.get("score", 0), reverse=True
-            )[:5],
+            )[:top_k],
         ),
         # Mock CRAG evaluator — labels each doc, 'correct' for ground-truth section
         patch(
@@ -314,7 +325,7 @@ async def test_crag_returns_no_documents_when_evaluation_incorrect() -> None:
         ),
         patch(
             "app.rag.retriever.rerank",
-            side_effect=lambda q, docs, **kw: docs[:5],
+            side_effect=lambda q, docs, top_k: docs[:top_k],
         ),
         patch(
             "app.rag.retriever.evaluate_relevance_batch",

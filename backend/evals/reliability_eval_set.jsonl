@@ -1,4 +1,4 @@
-{"id": "kg_query-01", "query": "Show me the supply network for TQ-Electronics", "expected_intent": "kg_query", "expect": "answer"}
+{"id": "kg_query-01", "query": "Map out the suppliers and facilities connected to TQ-Electronics", "expected_intent": "kg_query", "expect": "answer"}
 {"id": "kg_query-02", "query": "Which components does TQ-Electronics supply?", "expected_intent": "kg_query", "expect": "answer"}
 {"id": "kg_query-03", "query": "Which products use the Electronic Gear Control Unit?", "expected_intent": "kg_query", "expect": "answer"}
 {"id": "kg_query-04", "query": "Which distribution centers ship the E-Bike Ultra 2026?", "expected_intent": "kg_query", "expect": "answer"}
@@ -22,7 +22,7 @@
 {"id": "vrp_route-02", "query": "Route 1 truck of capacity 100 from a depot at (0,0) to stop A at (1,2) with demand 30 and stop B at (3,1) with demand 40.", "expected_intent": "vrp_route", "expect": "answer"}
 {"id": "vrp_route-03", "query": "Vehicle routing: depot at (10,10); customers at (12,15) demand 10, (8,4) demand 15 and (14,9) demand 5; 1 vehicle with capacity 50.", "expected_intent": "vrp_route", "expect": "answer"}
 {"id": "vrp_route-04", "query": "Plan delivery routes for our trucks tomorrow", "expected_intent": "vrp_route", "expect": "clarify"}
-{"id": "vrp_route-05", "query": "Solve CVRP: depot node 0, 12 customers, 2 trucks with capacity 1000 each", "expected_intent": "vrp_route", "expect": "clarify"}
+{"id": "vrp_route-05", "query": "Plan capacitated delivery routes from depot 0 to 12 customers using 2 trucks that each carry 1000 units", "expected_intent": "vrp_route", "expect": "clarify"}
 {"id": "robust_allocate-01", "query": "Allocate 400 units across supplier 1 (cost 10 ± 2, capacity 300) and supplier 2 (cost 12 ± 1, capacity 300).", "expected_intent": "robust_allocate", "expect": "answer"}
 {"id": "robust_allocate-02", "query": "Robust allocation of 200 units: supplier A mean cost 5, uncertainty 1, capacity 150; supplier B mean cost 6, uncertainty 0.5, capacity 150; omega 1.5.", "expected_intent": "robust_allocate", "expect": "answer"}
 {"id": "robust_allocate-03", "query": "Allocate a demand of 100 units between two suppliers with costs 8 and 9, cost uncertainties 2 and 0.5, and capacities 80 and 80.", "expected_intent": "robust_allocate", "expect": "answer"}
@@ -48,8 +48,8 @@
 {"id": "multi_step-03", "query": "Which suppliers feed the E-Bike Ultra 2026, and what are their payment terms?", "expected_intent": "multi_step", "expect": "answer"}
 {"id": "multi_step-04", "query": "Map the TQ-Electronics network and then identify single points of failure.", "expected_intent": "multi_step", "expect": "answer"}
 {"id": "multi_step-05", "query": "Full end-to-end: KG traversal, then MCNF solve, then synthesize a recommendation", "expected_intent": "multi_step", "expect": "answer"}
-{"id": "out_of_scope_or_help-01", "query": "Tell me an example of question to ask", "expected_intent": "out_of_scope_or_help", "expect": "help"}
-{"id": "out_of_scope_or_help-02", "query": "What can you do?", "expected_intent": "out_of_scope_or_help", "expect": "help"}
+{"id": "out_of_scope_or_help-01", "query": "Give me a sample question I could ask you", "expected_intent": "out_of_scope_or_help", "expect": "help"}
+{"id": "out_of_scope_or_help-02", "query": "Which tasks are you able to help me with?", "expected_intent": "out_of_scope_or_help", "expect": "help"}
 {"id": "out_of_scope_or_help-03", "query": "Hello", "expected_intent": "out_of_scope_or_help", "expect": "help"}
 {"id": "out_of_scope_or_help-04", "query": "What's the capital of Australia?", "expected_intent": "out_of_scope_or_help", "expect": "help"}
 {"id": "out_of_scope_or_help-05", "query": "Can you write my cover letter?", "expected_intent": "out_of_scope_or_help", "expect": "help"}

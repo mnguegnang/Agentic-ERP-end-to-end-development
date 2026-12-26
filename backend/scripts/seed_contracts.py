@@ -4,7 +4,6 @@ Blueprint §2.1.3 | Stage 2.
 
 Deviation from blueprint: contracts are stored as .txt files instead of .pdf
 (fpdf2/reportlab not in project requirements). Embedding pipeline is identical.
-See Project_Notes.md ADR-005.
 
 Run after seed_adventureworks.py. Requires BGE-large-en-v1.5 (~1.3 GB download
 on first run). Embedding on CPU takes ~3-5 min for 20 contracts.

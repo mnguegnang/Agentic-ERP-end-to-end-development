@@ -84,6 +84,12 @@ def with_quota_fallback(
     """
     if not isinstance(primary, Runnable):
         return primary
+    try:
+        s = get_settings()
+        if s.llm_via_gateway or s.llm_provider == "anthropic":
+            return primary  # already Haiku, or the gateway handles fallback
+    except Exception:  # settings stubs in tests
+        pass
 
     fallback_llm = make_fallback_llm(max_tokens)
     if fallback_llm is None:

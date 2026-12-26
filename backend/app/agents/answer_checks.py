@@ -91,6 +91,40 @@ def ungrounded_numbers(answer: str, context: str, *, small_int_max: int = 10) ->
     return flagged
 
 
+_NO_PLAN = re.compile(
+    r"\b(?:no|not a)\s+(?:feasible\s+|valid\s+)?(?:plan|solution)"
+    r"\s+(?:exists?|was found|is possible)"
+    r"|\binfeasible\b|\bnot feasible\b",
+    re.IGNORECASE,
+)
+_TOTAL_COST = re.compile(
+    r"\btotal cost\b"
+    r"(?:[\s*:=~]|\b(?:is|of|was|would|be|about|around|approximately|only|comes|to|at)\b)*"
+    r"(?P<amount>[$€£]?\d[\d,]*(?:\.\d+)?"
+    r"(?:\s?(?:thousand|million|billion|bn)\b|[kKM]\b)?)",
+    re.IGNORECASE,
+)
+
+
+def contradictions(answer: str, solver_out: dict[str, Any]) -> list[str]:
+    """Claims in ``answer`` that the solver result contradicts.
+
+    ``ungrounded_numbers`` accepts any figure that occurs somewhere in the
+    context, so it misses a real figure used as the total cost and an inverted
+    status. Swapped quantities and small counts are still not detected.
+    """
+    found: list[str] = []
+    if solver_out.get("status") in ("OPTIMAL", "FEASIBLE"):
+        found += [m.group(0) for m in _NO_PLAN.finditer(answer)]
+    total = solver_out.get("total_cost")
+    if isinstance(total, int | float) and not isinstance(total, bool):
+        for match in _TOTAL_COST.finditer(answer):
+            for m in extract_numbers(match.group("amount")):
+                if abs(m.value - total) > m.tolerance + 1e-9:
+                    found.append(match.group(0))
+    return found
+
+
 def solver_context(solver_out: dict[str, Any], budget: int = 6000) -> str:
     """Compact JSON of a solver result that fits ``budget`` characters.
 

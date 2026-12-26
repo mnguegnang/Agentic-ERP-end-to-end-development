@@ -3,16 +3,17 @@ import { Panel, PanelGroup, PanelResizeHandle } from 'react-resizable-panels'
 import ChatPanel from './components/ChatPanel'
 import GraphViewer from './components/GraphViewer'
 import SolverResults from './components/SolverResults'
+import LoginForm from './components/LoginForm'
+import { API_BASE, clearSession, loadSession, type Session } from './services/session'
 import { useWebSocket } from './hooks/useWebSocket'
 import type { Message, SolverOutput, KGSubgraph, RagDocument } from './types'
 
 // ── Toast types ────────────────────────────────────────────────────────────
 interface Toast { id: number; message: string; type: 'info' | 'success' | 'warning' }
 
-const API_BASE = import.meta.env.VITE_API_BASE_URL ?? `http://${window.location.hostname}:8000`
 const WS_URL = import.meta.env.VITE_WS_BASE_URL ?? `ws://${window.location.hostname}:8000`
 
-const App: React.FC = () => {
+const Workspace: React.FC<{ session: Session; onLogout: () => void }> = ({ session, onLogout }) => {
   // ── Theme (improvement #6) ──────────────────────────────────────────
   const [isDark, setIsDark] = useState(() => {
     return localStorage.getItem('erp-theme') !== 'light'
@@ -45,6 +46,10 @@ const App: React.FC = () => {
   // The request we are still waiting on: its id and the user message that
   // started it. Replies carrying any other id were stopped and are dropped.
   const activeRequestRef = useRef<{ requestId: string; messageId: string } | null>(null)
+  // One id per visible conversation: the MLflow session of its traces. "New chat"
+  // keeps the WebSocket open, so the server cannot infer this from the connection.
+  const newConversationId = () => `${Date.now()}-${Math.random().toString(36).slice(2)}`
+  const conversationIdRef = useRef<string>(newConversationId())
 
   const showToast = useCallback((message: string, type: Toast['type'] = 'info') => {
     const id = ++toastIdRef.current
@@ -73,6 +78,7 @@ const App: React.FC = () => {
         rag_documents?: RagDocument[] | null
         human_approval_required?: boolean
         decision_id?: string | null
+        trace_id?: string | null
         error?: string | null
         kg_subgraph?: KGSubgraph | null
       }
@@ -89,6 +95,7 @@ const App: React.FC = () => {
         ragDocuments: parsed.rag_documents ?? null,
         humanApprovalRequired: parsed.human_approval_required === true,
         decisionId: parsed.decision_id ?? undefined,
+        traceId: parsed.trace_id ?? undefined,
         approvalStatus: parsed.human_approval_required ? 'pending' : undefined,
         timestamp: new Date(),
       }
@@ -123,9 +130,10 @@ const App: React.FC = () => {
     }
   }, [])
 
-  const { sendMessage, connectionState, reconnect } = useWebSocket(`${WS_URL}/ws/chat`, {
-    onMessage: handleIncoming,
-  })
+  const { sendMessage, connectionState, reconnect } = useWebSocket(
+    `${WS_URL}/ws/chat?token=${encodeURIComponent(session.token)}`,
+    { onMessage: handleIncoming, onUnauthorized: onLogout },
+  )
 
   const handleSend = useCallback(
     (text: string) => {
@@ -138,7 +146,14 @@ const App: React.FC = () => {
       ])
       activeRequestRef.current = { requestId, messageId }
       setIsLoading(true)
-      sendMessage(JSON.stringify({ role: 'user', content: text, request_id: requestId }))
+      sendMessage(
+        JSON.stringify({
+          role: 'user',
+          content: text,
+          request_id: requestId,
+          conversation_id: conversationIdRef.current,
+        }),
+      )
     },
     [sendMessage],
   )
@@ -175,6 +190,7 @@ const App: React.FC = () => {
       return
     }
     stopActiveRequest()
+    conversationIdRef.current = newConversationId()
     setMessages([])
     setSolverResult(null)
     setSolverHistory([])
@@ -183,32 +199,40 @@ const App: React.FC = () => {
   }, [messages, stopActiveRequest, showToast])
 
   const handleApprove = useCallback(
-    async (msgId: string, approved: boolean, password: string): Promise<boolean> => {
+    async (
+      msgId: string,
+      approved: boolean,
+      manager: string,
+      password: string,
+    ): Promise<boolean> => {
       const msg = messages.find((m) => m.id === msgId)
       if (!msg || msg.role !== 'assistant' || !msg.decisionId) return false
 
       try {
         const res = await fetch(`${API_BASE}/api/approve/${msg.decisionId}`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${session.token}`,
+          },
           body: JSON.stringify({
             approved,
-            approved_by: 'supply-chain-manager',
+            approved_by: manager,
             reason: approved ? 'Reviewed and approved' : 'Rejected by manager',
             password,
           }),
         })
-        if (res.status === 403) {
-          // Wrong manager password — decision stays pending; the card shows
-          // the inline error and lets the manager retry.
-          showToast('Invalid manager password — approval denied', 'warning')
+        if (res.status === 401) {
+          onLogout()
           return false
         }
-        if (res.status === 503) {
-          showToast('Approvals are locked: no manager password configured on the server', 'warning')
+        if (!res.ok) {
+          // 403 wrong name or password, 409 already decided, 429 too many
+          // attempts, 503 locked or not resumable: the server says which.
+          const { detail } = (await res.json()) as { detail?: string }
+          showToast(detail ?? `Approval failed (HTTP ${res.status})`, 'warning')
           return false
         }
-        if (!res.ok) throw new Error(`HTTP ${res.status}`)
         const record = (await res.json()) as { status: string; final_response?: string | null }
         const newStatus = record.status as 'approved' | 'rejected'
         setMessages((prev) =>
@@ -238,7 +262,7 @@ const App: React.FC = () => {
         return false
       }
     },
-    [messages, showToast],
+    [messages, showToast, session.token, onLogout],
   )
 
   const borderCls = isDark ? 'border-slate-700/50' : 'border-slate-300'
@@ -295,6 +319,14 @@ const App: React.FC = () => {
 
       </PanelGroup>
 
+      <button
+        onClick={onLogout}
+        title={`Logged in as ${session.username} (${session.role})`}
+        className={`fixed bottom-2 right-3 z-40 text-xs underline ${isDark ? 'text-slate-400' : 'text-slate-500'}`}
+      >
+        Log out {session.username}
+      </button>
+
       {/* Toast stack */}
       <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 flex flex-col gap-2 items-center pointer-events-none">
         {toasts.map((t) => (
@@ -312,6 +344,21 @@ const App: React.FC = () => {
         ))}
       </div>
     </div>
+  )
+}
+
+const App: React.FC = () => {
+  const [session, setSession] = useState<Session | null>(loadSession)
+  const logout = useCallback(() => {
+    clearSession()
+    // The next user of this browser must not see this user's conversation.
+    localStorage.removeItem('erp-chat-history')
+    setSession(null)
+  }, [])
+  return session ? (
+    <Workspace key={session.token} session={session} onLogout={logout} />
+  ) : (
+    <LoginForm onLogin={setSession} />
   )
 }
 

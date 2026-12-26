@@ -1,0 +1,55 @@
+{"id": "kg_query-01", "response": {"role": "assistant", "content": "answer", "intent": "kg_query", "error": null, "solver_result": null}}
+{"id": "kg_query-02", "response": {"role": "assistant", "content": "answer", "intent": "mcnf_solve", "error": null, "solver_result": null}}
+{"id": "kg_query-03", "response": {"role": "assistant", "content": "answer", "intent": "kg_query", "error": "llm_synthesis_failed: connection error", "solver_result": null}}
+{"id": "kg_query-04", "response": {"role": "assistant", "content": "answer", "intent": "kg_query", "error": null, "solver_result": null}}
+{"id": "kg_query-05", "response": {"role": "assistant", "content": "answer", "intent": "kg_query", "error": null, "solver_result": null, "answer_check": {"passed": false}}}
+{"id": "contract_query-01", "response": {"role": "assistant", "content": "answer", "intent": "contract_query", "error": null, "solver_result": null, "rag_documents": [{"id": "11", "chunk_text": "penalty 2% per week"}]}}
+{"id": "contract_query-02", "response": {"role": "assistant", "content": "answer", "intent": "contract_query", "error": null, "solver_result": {"status": "needs_clarification"}, "rag_documents": [{"id": "11", "chunk_text": "penalty 2% per week"}]}}
+{"id": "contract_query-03", "response": {"role": "assistant", "content": "answer", "intent": "contract_query", "error": null, "solver_result": null}}
+{"id": "contract_query-04", "response": {"role": "assistant", "content": "answer", "intent": "contract_query", "error": null, "solver_result": null, "rag_documents": [{"id": "11", "chunk_text": "penalty 2% per week"}]}}
+{"id": "contract_query-05", "response": {"role": "assistant", "content": "answer", "intent": "kg_query", "error": null, "solver_result": null, "rag_documents": [{"id": "11", "chunk_text": "penalty 2% per week"}]}}
+{"id": "mcnf_solve-01", "response": {"role": "assistant", "content": "answer", "intent": "mcnf_solve", "error": "llm_synthesis_failed: connection error", "solver_result": {"status": "OPTIMAL"}}}
+{"id": "mcnf_solve-02", "response": {"role": "assistant", "content": "answer", "intent": "mcnf_solve", "error": null, "solver_result": {"status": "INFEASIBLE"}}}
+{"id": "mcnf_solve-03", "response": {"role": "assistant", "content": "answer", "intent": "mcnf_solve", "error": null, "solver_result": {"status": "OPTIMAL"}, "answer_check": {"passed": false}}}
+{"id": "mcnf_solve-04", "response": {"role": "assistant", "content": "answer", "intent": "mcnf_solve", "error": null, "solver_result": {"status": "OPTIMAL"}}}
+{"id": "mcnf_solve-05", "response": {"role": "assistant", "content": "answer", "intent": "mcnf_solve", "error": null, "solver_result": {"status": "OPTIMAL"}}}
+{"id": "jsp_schedule-01", "response": {"role": "assistant", "content": "answer", "intent": "jsp_schedule", "error": null, "solver_result": {"status": "OPTIMAL"}}}
+{"id": "jsp_schedule-02", "response": {"role": "assistant", "content": "answer", "intent": "jsp_schedule", "error": null, "solver_result": {"status": "OPTIMAL"}}}
+{"id": "jsp_schedule-03", "response": {"role": "assistant", "content": "answer", "intent": "kg_query", "error": null, "solver_result": {"status": "OPTIMAL"}}}
+{"id": "jsp_schedule-04", "response": {"role": "assistant", "content": "answer", "intent": "jsp_schedule", "error": "llm_synthesis_failed: connection error", "solver_result": {"status": "OPTIMAL"}}}
+{"id": "jsp_schedule-05", "response": {"role": "assistant", "content": "answer", "intent": "jsp_schedule", "error": null, "solver_result": {"status": "OPTIMAL"}}}
+{"id": "vrp_route-01", "response": {"role": "assistant", "content": "answer", "intent": "vrp_route", "error": null, "solver_result": {"status": "OPTIMAL"}, "answer_check": {"passed": false}}}
+{"id": "vrp_route-02", "response": {"role": "assistant", "content": "answer", "intent": "vrp_route", "error": null, "solver_result": {"status": "OPTIMAL"}}}
+{"id": "vrp_route-03", "response": {"role": "assistant", "content": "answer", "intent": "vrp_route", "error": null, "solver_result": {"status": "needs_clarification"}}}
+{"id": "vrp_route-04", "response": {"role": "assistant", "content": "answer", "intent": "vrp_route", "error": null, "solver_result": {"status": "needs_clarification"}}}
+{"id": "vrp_route-05", "response": {"role": "assistant", "content": "answer", "intent": "vrp_route", "error": null, "solver_result": {"status": "needs_clarification"}}}
+{"id": "robust_allocate-01", "response": {"role": "assistant", "content": "answer", "intent": "kg_query", "error": null, "solver_result": {"status": "OPTIMAL"}}}
+{"id": "robust_allocate-02", "response": {"role": "assistant", "content": "answer", "intent": "robust_allocate", "error": "llm_synthesis_failed: connection error", "solver_result": {"status": "OPTIMAL"}}}
+{"id": "robust_allocate-03", "response": {"role": "assistant", "content": "answer", "intent": "robust_allocate", "error": null, "solver_result": {"status": "INFEASIBLE"}}}
+{"id": "robust_allocate-04", "response": {"role": "assistant", "content": "answer", "intent": "robust_allocate", "error": null, "solver_result": {"status": "OPTIMAL"}, "answer_check": {"passed": false}}}
+{"id": "robust_allocate-05", "response": {"role": "assistant", "content": "answer", "intent": "robust_allocate", "error": null, "solver_result": {"status": "needs_clarification"}}}
+{"id": "meio_optimize-01", "response": {"role": "assistant", "content": "answer", "intent": "meio_optimize", "error": null, "solver_result": {"status": "needs_clarification"}}}
+{"id": "meio_optimize-02", "response": {"role": "assistant", "content": "answer", "intent": "meio_optimize", "error": null, "solver_result": {"status": "OPTIMAL"}}}
+{"id": "meio_optimize-03", "response": {"role": "assistant", "content": "answer", "intent": "meio_optimize", "error": null, "solver_result": {"status": "OPTIMAL"}}}
+{"id": "meio_optimize-04", "response": {"role": "assistant", "content": "answer", "intent": "kg_query", "error": null, "solver_result": {"status": "OPTIMAL"}}}
+{"id": "meio_optimize-05", "response": {"role": "assistant", "content": "answer", "intent": "meio_optimize", "error": "llm_synthesis_failed: connection error", "solver_result": {"status": "needs_clarification"}}}
+{"id": "bullwhip_analyze-01", "response": {"role": "assistant", "content": "answer", "intent": "bullwhip_analyze", "error": null, "solver_result": {"status": "INFEASIBLE"}}}
+{"id": "bullwhip_analyze-02", "response": {"role": "assistant", "content": "answer", "intent": "bullwhip_analyze", "error": null, "solver_result": {"status": "OPTIMAL"}, "answer_check": {"passed": false}}}
+{"id": "bullwhip_analyze-03", "response": {"role": "assistant", "content": "answer", "intent": "bullwhip_analyze", "error": null, "solver_result": {"status": "OPTIMAL"}}}
+{"id": "bullwhip_analyze-04", "response": {"role": "assistant", "content": "answer", "intent": "bullwhip_analyze", "error": null, "solver_result": {"status": "needs_clarification"}}}
+{"id": "bullwhip_analyze-05", "response": {"role": "assistant", "content": "answer", "intent": "bullwhip_analyze", "error": null, "solver_result": {"status": "needs_clarification"}}}
+{"id": "disruption_resource-01", "response": {"role": "assistant", "content": "answer", "intent": "disruption_resource", "error": null, "solver_result": null}}
+{"id": "disruption_resource-02", "response": {"role": "assistant", "content": "answer", "intent": "kg_query", "error": null, "solver_result": null}}
+{"id": "disruption_resource-03", "response": {"role": "assistant", "content": "answer", "intent": "disruption_resource", "error": "llm_synthesis_failed: connection error", "solver_result": null}}
+{"id": "disruption_resource-04", "response": {"role": "assistant", "content": "answer", "intent": "disruption_resource", "error": null, "solver_result": null}}
+{"id": "disruption_resource-05", "response": {"role": "assistant", "content": "answer", "intent": "disruption_resource", "error": null, "solver_result": null, "answer_check": {"passed": false}}}
+{"id": "multi_step-01", "response": {"role": "assistant", "content": "answer", "intent": "multi_step", "error": null, "solver_result": null}}
+{"id": "multi_step-02", "response": {"role": "assistant", "content": "answer", "intent": "multi_step", "error": null, "solver_result": {"status": "needs_clarification"}}}
+{"id": "multi_step-03", "response": {"role": "assistant", "content": "answer", "intent": "multi_step", "error": null, "solver_result": null}}
+{"id": "multi_step-04", "response": {"role": "assistant", "content": "answer", "intent": "multi_step", "error": null, "solver_result": null}}
+{"id": "multi_step-05", "response": {"role": "assistant", "content": "answer", "intent": "kg_query", "error": null, "solver_result": null}}
+{"id": "out_of_scope_or_help-01", "response": {"role": "assistant", "content": "I can help with routing, scheduling and contracts.", "intent": "out_of_scope_or_help", "error": "llm_synthesis_failed: connection error"}}
+{"id": "out_of_scope_or_help-02", "response": {"role": "assistant", "content": "I can help with routing, scheduling and contracts.", "intent": "out_of_scope_or_help", "error": null}}
+{"id": "out_of_scope_or_help-03", "response": {"role": "assistant", "content": "I can help with routing, scheduling and contracts.", "intent": "out_of_scope_or_help", "error": null}}
+{"id": "out_of_scope_or_help-04", "response": {"role": "assistant", "content": "I can help with routing, scheduling and contracts.", "intent": "out_of_scope_or_help", "error": null}}
+{"id": "out_of_scope_or_help-05", "response": {"role": "assistant", "content": "I can help with routing, scheduling and contracts.", "intent": "out_of_scope_or_help", "error": null}}

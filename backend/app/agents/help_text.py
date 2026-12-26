@@ -67,6 +67,29 @@ def classifier_outage_reply() -> str:
     )
 
 
+def forbidden_reply(role: str) -> str:
+    """Answer when the caller's role may not use the tool the question needs."""
+    return (
+        f"Your role ({role or 'unknown'}) does not include the tool this question needs, "
+        "so nothing was calculated. Ask an administrator for the analyst role if you "
+        "need to run planning calculations."
+    )
+
+
+def no_contract_passage_reply(searched: bool) -> str:
+    """Answer to a contract question without a source: no terms are stated."""
+    if not searched:
+        return (
+            "The contract library could not be searched right now, so I cannot answer from "
+            "the contracts. Please try again in a few minutes."
+        )
+    return (
+        "I found no contract passage that answers this question, so I will not guess. "
+        "Naming the supplier and the clause (for example payment terms, liability or "
+        "termination) usually helps."
+    )
+
+
 _SOLVER_KEY_FIELDS = (
     "status",
     "total_cost",
@@ -109,12 +132,19 @@ def synthesis_outage_reply(state: dict) -> str:
     if solver_out and solver_out.get("status") != "no_solver_needed":
         parts.append(render_solver_result(solver_out))
     kg_sub = state.get("kg_subgraph") or {}
-    if kg_sub.get("nodes"):
+    if kg_sub.get("paths"):
+        facts = [
+            f"- {r.get('from_name')} {r.get('rel_type')} {r.get('to_name')}"
+            for r in kg_sub["paths"][:10]
+        ]
+        parts.append("Knowledge-graph facts found:\n" + "\n".join(facts))
+    elif kg_sub.get("nodes"):
         names = [str(n.get("label") or n.get("id")) for n in kg_sub["nodes"][:10]]
         parts.append("Knowledge-graph entities found: " + ", ".join(names))
+    parts += [str(note) for note in kg_sub.get("notes") or []]
     rag_docs = state.get("rag_documents") or []
     if rag_docs and state.get("rag_evaluation") in ("correct", "ambiguous"):
-        excerpt = rag_docs[0].get("chunk_text", "")[:500]
+        excerpt = rag_docs[0].get("chunk_text", "")
         parts.append("Most relevant contract excerpt:\n> " + excerpt)
     if len(parts) == 1:
         parts.append("No results were produced. Please try again in a few minutes.")

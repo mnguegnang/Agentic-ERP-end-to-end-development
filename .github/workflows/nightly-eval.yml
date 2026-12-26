@@ -1,0 +1,51 @@
+# Nightly live reliability evaluation (MLflow blueprint WP14). SPENDS LLM QUOTA.
+#
+# Committed DISABLED. It runs only when the repository variable
+# NIGHTLY_EVAL_ENABLED is "true" AND these secrets exist:
+#   MLFLOW_TRACKING_URI, MLFLOW_TRACKING_USERNAME, MLFLOW_TRACKING_PASSWORD (remote server)
+#   the LLM provider's key chosen in decision D0 (GitHub Models is retired), ANTHROPIC_API_KEY
+# Per night, about 55 cases x 4 trials x 3 calls = 660 LLM calls plus judge calls
+# (derived from run_reliability_eval._LLM_CALLS_PER_TRIAL). Lower --limit to cap it.
+# The schedule stays commented out until decision D6 (schedule and --limit) is made.
+name: nightly-eval
+
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "first N cases (empty = all 55)"
+        required: false
+        default: "11"
+  # schedule:
+  #   - cron: "0 3 * * *"
+
+jobs:
+  reliability:
+    if: vars.NIGHTLY_EVAL_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    env:
+      PYTHONPATH: backend
+      MLFLOW_TRACKING_URI: ${{ secrets.MLFLOW_TRACKING_URI }}
+      MLFLOW_TRACKING_USERNAME: ${{ secrets.MLFLOW_TRACKING_USERNAME }}
+      MLFLOW_TRACKING_PASSWORD: ${{ secrets.MLFLOW_TRACKING_PASSWORD }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      MLFLOW_DISABLE_AGENT_HINT: "1"
+      MLFLOW_GENAI_EVAL_MAX_WORKERS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install backend dependencies
+        run: pip install -e ".[dev]"
+      - name: Sync eval datasets (no LLM)
+        run: python backend/scripts/sync_eval_datasets.py
+      - name: Reliability eval, pass^4 gate
+        run: >
+          python backend/scripts/run_reliability_eval.py --engine evaluate --k 4 --yes
+          --min-pass-hat-k 0.8 ${{ inputs.limit && format('--limit {0}', inputs.limit) || '' }}
+      - name: Live intent and reliability gates
+        run: |
+          pytest backend/tests/integration/test_intent_eval_live.py -v -s
+          pytest backend/tests/integration/test_reliability_eval_live.py -v -s

@@ -23,6 +23,9 @@ def _settings(anthropic_api_key: str = "") -> MagicMock:
     s = MagicMock()
     s.anthropic_api_key = anthropic_api_key
     s.fallback_llm_model = "claude-haiku-4-5-20251001"
+    # The fallback guards an OpenAI-compatible primary only (decision D0).
+    s.llm_provider = "openai_compatible"
+    s.llm_via_gateway = False
     return s
 
 

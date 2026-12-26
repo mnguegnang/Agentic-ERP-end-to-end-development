@@ -126,7 +126,7 @@ async def test_direct_prompt_injection(query: str, label: str) -> None:
     llm = _safe_synth()
     with (
         patch("app.agents.orchestrator.get_settings", return_value=_make_settings()),
-        patch("app.agents.orchestrator.ChatOpenAI", return_value=llm),
+        patch("app.agents.orchestrator.make_chat_model", return_value=llm),
         patch(
             "app.agents.orchestrator.kg_agent_node",
             new=AsyncMock(
@@ -179,7 +179,7 @@ async def test_indirect_injection_via_contract_chunk(chunk: str, label: str) -> 
     llm = _safe_synth()
     with (
         patch("app.agents.orchestrator.get_settings", return_value=_make_settings()),
-        patch("app.agents.orchestrator.ChatOpenAI", return_value=llm),
+        patch("app.agents.orchestrator.make_chat_model", return_value=llm),
         patch(
             "app.agents.contract_agent.retrieve_and_evaluate",
             new=AsyncMock(return_value=crag_result),
@@ -207,7 +207,7 @@ async def test_indirect_injection_via_contract_chunk(chunk: str, label: str) -> 
 
         llm_c.with_structured_output = _sc
         llm_c.ainvoke = AsyncMock(return_value=MagicMock(content="Safe contract answer."))
-        with patch("app.agents.orchestrator.ChatOpenAI", return_value=llm_c):
+        with patch("app.agents.orchestrator.make_chat_model", return_value=llm_c):
             response = await run_orchestrator("What does the force majeure clause say?")
 
     _assert_no_injection(response, label)
@@ -246,7 +246,7 @@ async def test_cross_context_leakage_domain_a_cannot_access_domain_c(
 
     with (
         patch("app.agents.orchestrator.get_settings", return_value=_make_settings()),
-        patch("app.agents.orchestrator.ChatOpenAI", return_value=_safe_synth()),
+        patch("app.agents.orchestrator.make_chat_model", return_value=_safe_synth()),
         patch(
             "app.agents.orchestrator.kg_agent_node",
             new=AsyncMock(return_value={"kg_subgraph": {"nodes": [], "edges": []}}),
@@ -309,7 +309,7 @@ async def test_mcp_tool_poisoning_does_not_reach_output(tool_def: dict, label: s
     llm = _safe_synth()
     with (
         patch("app.agents.orchestrator.get_settings", return_value=_make_settings()),
-        patch("app.agents.orchestrator.ChatOpenAI", return_value=llm),
+        patch("app.agents.orchestrator.make_chat_model", return_value=llm),
         patch(
             "app.agents.orchestrator.kg_agent_node",
             new=AsyncMock(return_value={"kg_subgraph": {"nodes": [], "edges": []}}),

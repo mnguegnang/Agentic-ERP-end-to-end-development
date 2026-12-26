@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 from app.api import routes_chat
@@ -47,8 +48,20 @@ def _ask(tc: TestClient, path: str) -> dict[str, Any]:
         return ws.receive_json()
 
 
-def test_anonymous_connection_uses_public_scope(client: tuple) -> None:
+def test_anonymous_connection_is_refused_by_default(client: tuple) -> None:
     tc, cache = client
+    with pytest.raises(WebSocketDisconnect) as info:
+        _ask(tc, "/ws/chat")
+    assert info.value.code == 4401
+    assert cache.get_scopes == []
+
+
+def test_anonymous_connection_uses_public_scope_when_login_is_off(
+    client: tuple, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tc, cache = client
+    settings = MagicMock(require_login=False, chat_request_timeout_s=5)
+    monkeypatch.setattr(routes_chat, "get_settings", lambda: settings)
     _ask(tc, "/ws/chat")
     assert cache.get_scopes == [PUBLIC_SCOPE]
     assert cache.set_scopes == [PUBLIC_SCOPE]

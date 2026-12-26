@@ -22,6 +22,8 @@ class AgentState(TypedDict):
     rag_documents: list[dict] | None  # retrieved + reranked contract chunks
     rag_evaluation: str | None  # "correct" | "ambiguous" | "incorrect"
     human_approval_required: bool  # True → WebSocket approval request to frontend
+    approval_reason: str | None  # why the plan is held, shown to the user
+    principal: dict | None  # caller {subject, role, tenant}; None = trusted in-process call
     decision_id: str | None  # UUID stored in Redis for pending HiTL decisions
     approval_status: str | None  # "approved" | "rejected" | None (set on graph resume)
     final_response: str | None  # synthesized final answer for user (Stage 4)

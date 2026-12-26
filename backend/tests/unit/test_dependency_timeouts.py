@@ -83,7 +83,8 @@ def _chat_openai_calls() -> list[tuple[str, ast.Call]]:
             if (
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Name)
-                and node.func.id == "ChatOpenAI"
+                # Both client classes the app builds (decision D0: Haiku primary).
+                and node.func.id in ("ChatOpenAI", "ChatAnthropic")
             ):
                 calls.append((str(path.relative_to(_APP)), node))
     return calls
@@ -91,7 +92,8 @@ def _chat_openai_calls() -> list[tuple[str, ast.Call]]:
 
 def test_every_chat_openai_client_is_bounded() -> None:
     calls = _chat_openai_calls()
-    assert len(calls) >= 5
+    # llm_factory (gateway, Anthropic, OpenAI-compatible) + llm_fallback (Haiku).
+    assert len(calls) >= 4
     unbounded = [
         f"{path}:{call.lineno}"
         for path, call in calls
@@ -107,7 +109,9 @@ def test_orchestrator_llm_carries_the_timeout() -> None:
 
     llm = _make_llm()
     s = get_settings()
-    assert llm.request_timeout == s.llm_timeout_s
+    # ChatAnthropic calls it default_request_timeout, ChatOpenAI request_timeout.
+    timeout = getattr(llm, "default_request_timeout", None) or getattr(llm, "request_timeout")
+    assert timeout == s.llm_timeout_s
     assert llm.max_retries == s.llm_max_retries
 
 
@@ -122,7 +126,9 @@ class _NoCache:
         return None
 
 
-def test_chat_request_past_deadline_gets_a_clear_reply(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_chat_request_past_deadline_gets_a_clear_reply(
+    monkeypatch: pytest.MonkeyPatch, analyst_chat: str
+) -> None:
     async def hung_orchestrator(query: str) -> WsResponse:
         await asyncio.sleep(30)
         return WsResponse(content="late", intent="kg_query")
@@ -134,7 +140,7 @@ def test_chat_request_past_deadline_gets_a_clear_reply(monkeypatch: pytest.Monke
     monkeypatch.setattr(routes_chat, "get_settings", lambda: settings)
     app = FastAPI()
     app.include_router(routes_chat.router)
-    with TestClient(app).websocket_connect("/ws/chat") as ws:
+    with TestClient(app).websocket_connect(analyst_chat) as ws:
         t0 = time.monotonic()
         ws.send_json({"role": "user", "content": "anything", "request_id": "r1"})
         reply = ws.receive_json()

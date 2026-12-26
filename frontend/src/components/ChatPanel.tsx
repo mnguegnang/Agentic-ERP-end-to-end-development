@@ -1,3 +1,4 @@
+import { API_BASE, loadSession } from '../services/session'
 import React, { useState, useEffect, useRef, useCallback } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -22,6 +23,8 @@ import {
   Download,
   Moon,
   Sun,
+  ThumbsUp,
+  ThumbsDown,
 } from 'lucide-react'
 import type { Message, AssistantMessage } from '../types'
 import type { ConnectionState } from '../hooks/useWebSocket'
@@ -147,22 +150,30 @@ const Sources: React.FC<SourcesProps> = ({ docs, isDark = true }) => {
 // ─── HiTL approval card ──────────────────────────────────────────────────────
 interface ApprovalCardProps {
   msg: AssistantMessage
-  onApprove: (id: string, approved: boolean, password: string) => Promise<boolean>
+  onApprove: (
+    id: string,
+    approved: boolean,
+    manager: string,
+    password: string,
+  ) => Promise<boolean>
 }
 const ApprovalCard: React.FC<ApprovalCardProps> = ({ msg, onApprove }) => {
+  const [manager, setManager] = useState('')
   const [password, setPassword] = useState('')
   const [authError, setAuthError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
 
   if (!msg.humanApprovalRequired) return null
 
+  const ready = manager.trim() !== '' && password.trim() !== ''
+
   const submit = async (approved: boolean) => {
-    if (!password.trim() || submitting) return
+    if (!ready || submitting) return
     setSubmitting(true)
     setAuthError(null)
-    const ok = await onApprove(msg.id, approved, password)
+    const ok = await onApprove(msg.id, approved, manager.trim(), password)
     if (!ok) {
-      setAuthError('Incorrect manager password — decision remains pending.')
+      setAuthError('Not accepted — the decision remains pending.')
       setPassword('')
     }
     setSubmitting(false)
@@ -175,14 +186,23 @@ const ApprovalCard: React.FC<ApprovalCardProps> = ({ msg, onApprove }) => {
         <div>
           <p className="text-xs font-semibold text-amber-300">Human Approval Required</p>
           <p className="text-[11px] text-slate-400 mt-0.5">
-            This decision exceeds the $10,000 cost threshold. A supply-chain manager must
-            approve or reject before execution.
+            This plan needs a manager's decision: its cost, or your running total, is above the
+            approval limit. A supply-chain manager must approve or reject before execution.
           </p>
         </div>
       </div>
 
       {msg.approvalStatus === 'pending' && (
         <div className="flex flex-col gap-2">
+          <input
+            value={manager}
+            onChange={(e) => { setManager(e.target.value); setAuthError(null) }}
+            placeholder="Manager name"
+            autoComplete="off"
+            className="w-full rounded-lg border border-slate-600/50 bg-slate-900/60 px-3 py-1.5
+              text-xs text-slate-200 placeholder-slate-500 focus:outline-none
+              focus:border-amber-500/60 transition-colors"
+          />
           <input
             type="password"
             value={password}
@@ -203,7 +223,7 @@ const ApprovalCard: React.FC<ApprovalCardProps> = ({ msg, onApprove }) => {
             <button
               className="btn-approve disabled:opacity-40 disabled:cursor-not-allowed"
               onClick={() => submit(true)}
-              disabled={!password.trim() || submitting}
+              disabled={!ready || submitting}
             >
               <CheckCircle2 size={12} />
               {submitting ? 'Verifying…' : 'Approve'}
@@ -211,7 +231,7 @@ const ApprovalCard: React.FC<ApprovalCardProps> = ({ msg, onApprove }) => {
             <button
               className="btn-reject disabled:opacity-40 disabled:cursor-not-allowed"
               onClick={() => submit(false)}
-              disabled={!password.trim() || submitting}
+              disabled={!ready || submitting}
             >
               <XCircle size={12} />
               {submitting ? 'Verifying…' : 'Reject'}
@@ -245,9 +265,90 @@ const ApprovalCard: React.FC<ApprovalCardProps> = ({ msg, onApprove }) => {
 }
 
 // ─── Single message bubble ───────────────────────────────────────────────────
+// ─── Feedback (MLflow user_rating assessment, blueprint WP9) ─────────────────
+const feedbackUrl = (): string =>
+  `${API_BASE}/api/feedback?token=${encodeURIComponent(loadSession()?.token ?? '')}`
+
+const FeedbackBar: React.FC<{ traceId: string; isDark: boolean }> = ({ traceId, isDark }) => {
+  const [sent, setSent] = useState<'up' | 'down' | null>(null)
+  const [askComment, setAskComment] = useState(false)
+  const [comment, setComment] = useState('')
+  const [error, setError] = useState(false)
+
+  const send = async (rating: 'up' | 'down', text?: string) => {
+    setSent(rating)
+    setAskComment(false)
+    try {
+      const res = await fetch(feedbackUrl(), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ trace_id: traceId, rating, comment: text || null }),
+      })
+      setError(!res.ok && res.status !== 204)
+    } catch {
+      setError(true)
+    }
+  }
+
+  const btn = `p-1 rounded transition-colors disabled:opacity-40 ${
+    isDark ? 'text-slate-500 hover:text-slate-200' : 'text-slate-400 hover:text-slate-700'
+  }`
+  return (
+    <div className="flex flex-col gap-1 pl-1">
+      <div className="flex items-center gap-1">
+        <button
+          className={btn}
+          disabled={sent !== null}
+          onClick={() => send('up')}
+          aria-label="Helpful answer"
+          title="Helpful"
+        >
+          <ThumbsUp size={13} className={sent === 'up' ? 'text-emerald-500' : ''} />
+        </button>
+        <button
+          className={btn}
+          disabled={sent !== null}
+          onClick={() => setAskComment(true)}
+          aria-label="Unhelpful answer"
+          title="Not helpful"
+        >
+          <ThumbsDown size={13} className={sent === 'down' ? 'text-rose-500' : ''} />
+        </button>
+        {sent && !error && (
+          <span className={`text-[10px] ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>
+            Thanks for the feedback
+          </span>
+        )}
+        {error && <span className="text-[10px] text-rose-500">Feedback not sent</span>}
+      </div>
+      {askComment && sent === null && (
+        <div className="flex gap-1">
+          <input
+            className={`flex-1 text-xs rounded px-2 py-1 border ${
+              isDark ? 'bg-slate-900 border-slate-700 text-slate-200' : 'bg-white border-slate-300'
+            }`}
+            maxLength={1000}
+            placeholder="What was wrong? (optional)"
+            value={comment}
+            onChange={(e) => setComment(e.target.value)}
+          />
+          <button className="text-xs px-2 rounded bg-rose-600 text-white" onClick={() => send('down', comment)}>
+            Send
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
+
 interface MessageBubbleProps {
   msg: Message
-  onApprove: (id: string, approved: boolean, password: string) => Promise<boolean>
+  onApprove: (
+    id: string,
+    approved: boolean,
+    manager: string,
+    password: string,
+  ) => Promise<boolean>
   isDark?: boolean
 }
 
@@ -329,6 +430,8 @@ const MessageBubble: React.FC<MessageBubbleProps> = ({ msg, onApprove, isDark = 
           )}
         </div>
 
+        {a.traceId && <FeedbackBar traceId={a.traceId} isDark={isDark} />}
+
         <span className={`text-[10px] pl-1 ${isDark ? 'text-slate-600' : 'text-slate-400'}`}>{timeStr}</span>
       </div>
     </div>
@@ -380,7 +483,7 @@ interface ChatPanelProps {
   onSend: (text: string) => void
   onStop: () => void
   onNewChat: () => void
-  onApprove: (msgId: string, approved: boolean, password: string) => Promise<boolean>
+  onApprove: (msgId: string, approved: boolean, manager: string, password: string) => Promise<boolean>
   onReconnect: () => void
   isDark: boolean
   onToggleTheme: () => void

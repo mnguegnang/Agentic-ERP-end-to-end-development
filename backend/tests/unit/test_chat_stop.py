@@ -25,7 +25,7 @@ class _NoCache:
 
 
 @pytest.fixture()
-def chat(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+def chat(monkeypatch: pytest.MonkeyPatch, analyst_chat: str) -> dict[str, Any]:
     """App with only the chat router; 'slow' queries block until cancelled."""
     state: dict[str, Any] = {"started": [], "cancelled": [], "finished": []}
     running = threading.Event()  # set once a slow request is inside the orchestrator
@@ -50,11 +50,12 @@ def chat(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     app.include_router(routes_chat.router)
     state["client"] = TestClient(app)
     state["cache"] = cache
+    state["path"] = analyst_chat
     return state
 
 
 def test_reply_echoes_request_id(chat: dict[str, Any]) -> None:
-    with chat["client"].websocket_connect("/ws/chat") as ws:
+    with chat["client"].websocket_connect(chat["path"]) as ws:
         ws.send_json({"role": "user", "content": "hello", "request_id": "r1"})
         reply = ws.receive_json()
     assert reply["content"] == "answer to hello"
@@ -62,14 +63,14 @@ def test_reply_echoes_request_id(chat: dict[str, Any]) -> None:
 
 
 def test_reply_without_request_id_is_unchanged(chat: dict[str, Any]) -> None:
-    with chat["client"].websocket_connect("/ws/chat") as ws:
+    with chat["client"].websocket_connect(chat["path"]) as ws:
         ws.send_json({"role": "user", "content": "hello"})
         reply = ws.receive_json()
     assert "request_id" not in reply
 
 
 def test_stop_cancels_running_request(chat: dict[str, Any]) -> None:
-    with chat["client"].websocket_connect("/ws/chat") as ws:
+    with chat["client"].websocket_connect(chat["path"]) as ws:
         ws.send_json({"role": "user", "content": "slow one", "request_id": "r1"})
         assert chat["running"].wait(5)
         ws.send_json({"type": "stop", "request_id": "r1"})
@@ -85,7 +86,7 @@ def test_stop_cancels_running_request(chat: dict[str, Any]) -> None:
 
 
 def test_stop_with_other_id_leaves_request_running(chat: dict[str, Any]) -> None:
-    with chat["client"].websocket_connect("/ws/chat") as ws:
+    with chat["client"].websocket_connect(chat["path"]) as ws:
         ws.send_json({"role": "user", "content": "slow one", "request_id": "r1"})
         assert chat["running"].wait(5)
         ws.send_json({"type": "stop", "request_id": "something-else"})
@@ -97,14 +98,14 @@ def test_stop_with_other_id_leaves_request_running(chat: dict[str, Any]) -> None
 
 
 def test_disconnect_cancels_running_request(chat: dict[str, Any]) -> None:
-    with chat["client"].websocket_connect("/ws/chat") as ws:
+    with chat["client"].websocket_connect(chat["path"]) as ws:
         ws.send_json({"role": "user", "content": "slow one", "request_id": "r1"})
         assert chat["running"].wait(5)
     assert chat["cancelled"] == ["slow one"]
 
 
 def test_pipelined_messages_answer_in_order(chat: dict[str, Any]) -> None:
-    with chat["client"].websocket_connect("/ws/chat") as ws:
+    with chat["client"].websocket_connect(chat["path"]) as ws:
         for i in range(3):
             ws.send_json({"role": "user", "content": f"q{i}", "request_id": f"r{i}"})
         ids = [ws.receive_json()["request_id"] for _ in range(3)]

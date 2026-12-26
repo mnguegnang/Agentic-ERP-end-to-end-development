@@ -65,10 +65,17 @@ def build_program():  # -> dspy.Module
 
 
 def make_lm():  # -> dspy.LM
-    """DSPy language model bound to the primary provider (GitHub Models)."""
+    """DSPy language model bound to the primary provider (decision D0: Claude Haiku)."""
     import dspy
 
     s = get_settings()
+    if getattr(s, "llm_provider", "") == "anthropic":
+        return dspy.LM(
+            f"anthropic/{s.llm_model}",
+            api_key=s.anthropic_api_key,
+            temperature=0.0,
+            max_tokens=1024,
+        )
     return dspy.LM(
         f"openai/{s.llm_model}",
         api_base=s.llm_base_url,
@@ -108,11 +115,30 @@ def missing_labels(artifact_text: str) -> set[str]:
     return {label for label in VALID_INTENTS if label not in artifact_text}
 
 
+def _classifier_source() -> str:
+    """``agent.intent_classifier_source``: "file" (default) or "registry" (WP11)."""
+    try:
+        return str(get_settings().intent_classifier_source)
+    except Exception:
+        return "file"
+
+
 def _load_compiled():
     """Return (program, lm) or None; caches the outcome either way."""
     global _LOADED
     if _LOADED is not None:
         return _LOADED if _LOADED is not False else None
+
+    if _classifier_source() == "registry":
+        from app.agents import dspy_registry
+
+        champion = dspy_registry.load_champion()
+        if champion is not None:
+            try:
+                _LOADED = (champion, make_lm())
+                return _LOADED
+            except Exception as exc:
+                logger.warning("registry classifier has no LM (%s); trying the file", exc)
 
     if not ARTIFACT_PATH.exists():
         _LOADED = False
