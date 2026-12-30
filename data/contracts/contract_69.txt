@@ -1,0 +1,35 @@
+AMENDMENT
+=========
+Contract No.: SA-022-A1
+Date:         2025-07-01
+Buyer:        Adventure Works Cycles, Inc., 1 Microsoft Way, Redmond, WA 98052, USA
+Supplier:     TQ-Electronics GmbH
+Account:      TQ-ELEC-001
+Effective:    2025-07-01
+Expiry:       2029-06-30
+Amends:       SA-022
+Subject:      electronic gear control units
+
+RECITALS
+
+Buyer and Supplier are parties to supply agreement SA-022 dated 2024-03-01 (the "Principal Agreement") and wish to change it as set out below.
+
+SECTION 4 — PAYMENT TERMS (AMENDED)
+
+With effect from 2025-07-01, clause 4.1 of contract SA-022 is deleted and replaced by the following text:
+4.1  Standard Terms. Payment shall be due net sixty (60) days from the date of Supplier's invoice, provided that the invoice is accurate and complete.
+
+SECTION 22 — REMAINING TERMS
+
+All other terms of the Principal Agreement remain unchanged and in full force and effect.
+
+IN WITNESS WHEREOF, the parties have executed this Agreement as of the date first written above.
+
+ADVENTURE WORKS CYCLES, INC.
+By: ______________________________
+Name: Chief Procurement Officer
+
+TQ-ELECTRONICS GMBH
+By: ______________________________
+Name: Authorised Signatory
+Date: 2025-07-01

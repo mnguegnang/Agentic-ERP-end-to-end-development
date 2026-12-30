@@ -103,7 +103,14 @@ def test_evaluate_engine_end_to_end(store: str, monkeypatch: pytest.MonkeyPatch)
 
     monkeypatch.setitem(mlflow_setup._state, "configured", True)
     args = argparse.Namespace(
-        k=2, limit=2, intent=None, judge_model=None, min_pass_hat_k=0.9, compare_to=None
+        k=2,
+        limit=2,
+        sample=None,
+        eval_set="reliability",
+        intent=None,
+        judge_model=None,
+        min_pass_hat_k=0.9,
+        compare_to=None,
     )
     with patch("app.agents.orchestrator.run_orchestrator", fake_agent):
         code = run_reliability_eval._main_evaluate(args, cases, False, MagicMock())

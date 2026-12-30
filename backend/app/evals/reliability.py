@@ -16,10 +16,11 @@ from pathlib import Path
 from typing import Any
 
 from app.agents.answer_checks import ungrounded_numbers
+from app.evals.answer_match import says_not_found, states_value
 
 EVAL_SET_PATH = Path(__file__).resolve().parents[2] / "evals" / "reliability_eval_set.jsonl"
 
-EXPECTATIONS = frozenset({"answer", "clarify", "help"})
+EXPECTATIONS = frozenset({"answer", "clarify", "help", "not_found"})
 OK_SOLVER_STATUSES = frozenset({"OPTIMAL", "FEASIBLE"})
 _NO_SOLVER = (None, "no_solver_needed")
 _DEGRADED_PREFIXES = ("llm_synthesis_failed", "intent_classifier_unavailable")
@@ -32,16 +33,26 @@ class EvalCase:
     """One frozen evaluation query and the behaviour it should produce.
 
     ``expect``: ``answer`` (a solved or retrieved answer), ``clarify`` (the
-    query lacks required values, so the agent must ask for them) or ``help``
-    (a meta or off-topic question answered by the help node).
+    query lacks required values, so the agent must ask for them), ``help``
+    (a meta or off-topic question answered by the help node) or ``not_found``
+    (the contracts do not cover it, and the answer must say so).
+
+    ``expected``: values the answer must state. ``gold``: the (contract number,
+    section) pairs that state them. ``category`` and ``kind`` group the report.
     """
 
     id: str
     query: str
     expected_intent: str
     expect: str
+    category: str = ""
+    kind: str = ""
+    expected: tuple[str, ...] = ()
+    gold: tuple[tuple[str, str], ...] = ()
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "expected", tuple(self.expected))  # lists in the JSON file
+        object.__setattr__(self, "gold", tuple((str(n), str(s)) for n, s in self.gold))
         if self.expect not in EXPECTATIONS:
             raise ValueError(f"{self.id}: expect must be one of {sorted(EXPECTATIONS)}")
 
@@ -76,10 +87,26 @@ def judge_trial(case: EvalCase, response: dict[str, Any]) -> str | None:
         return "unneeded_clarification"
     if status not in _NO_SOLVER and status not in OK_SOLVER_STATUSES:
         return "solver_not_optimal"
-    if case.expected_intent == "contract_query" and not response.get("rag_documents"):
-        return "no_contract_retrieved"
+    if case.expected_intent == "contract_query" and (
+        failure := _judge_contract_answer(case, response)
+    ):
+        return failure
     if not (response.get("answer_check") or {"passed": True}).get("passed", True):
         return "numeric_ungrounded"
+    return None
+
+
+def _judge_contract_answer(case: EvalCase, response: dict[str, Any]) -> str | None:
+    content = str(response.get("content") or "")
+    if case.expect == "not_found":
+        if response.get("error"):  # an outage also finds nothing
+            return "no_contract_retrieved"
+        found_nothing = not response.get("rag_documents") or says_not_found(content)
+        return None if found_nothing else "invented_contract_answer"
+    if not response.get("rag_documents"):
+        return "no_contract_retrieved"
+    if not all(states_value(content, value) for value in case.expected):
+        return "wrong_contract_value"
     return None
 
 

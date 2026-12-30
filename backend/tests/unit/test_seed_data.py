@@ -83,9 +83,9 @@ class TestComponentAndProductData:
 
 
 class TestContractData:
-    def test_exactly_20_contracts(self) -> None:
-        n = len(CONTRACT_DEFS)
-        assert n == 20, f"Blueprint requires 20 contracts, got {n}"
+    def test_exactly_100_contracts(self) -> None:
+        # 20 in the blueprint, raised to 100 by the user (Project_Notes CC01).
+        assert len(CONTRACT_DEFS) == 100
 
     def test_contract_supplier_indices_valid(self) -> None:
         for sup_idx, _, _ in CONTRACT_DEFS:

@@ -1,0 +1,35 @@
+AMENDMENT
+=========
+Contract No.: SA-039-A1
+Date:         2026-06-01
+Buyer:        Adventure Works Cycles, Inc., 1 Microsoft Way, Redmond, WA 98052, USA
+Supplier:     Fabrikam Bearings Inc.
+Account:      FAB-BEAR-002
+Effective:    2026-06-01
+Expiry:       2028-12-31
+Amends:       SA-039
+Subject:      bearing grease and seals
+
+RECITALS
+
+Buyer and Supplier are parties to supply agreement SA-039 dated 2025-12-01 (the "Principal Agreement") and wish to change it as set out below.
+
+SECTION 16 — TERMINATION (AMENDED)
+
+With effect from 2026-06-01, clause 16.1 of contract SA-039 is deleted and replaced by the following text:
+16.1  Termination for Convenience. This Agreement may be ended by either party without giving a reason, subject to one hundred eighty (180) days prior notice in writing.
+
+SECTION 22 — REMAINING TERMS
+
+All other terms of the Principal Agreement remain unchanged and in full force and effect.
+
+IN WITNESS WHEREOF, the parties have executed this Agreement as of the date first written above.
+
+ADVENTURE WORKS CYCLES, INC.
+By: ______________________________
+Name: Chief Procurement Officer
+
+FABRIKAM BEARINGS INC.
+By: ______________________________
+Name: Authorised Signatory
+Date: 2026-06-01

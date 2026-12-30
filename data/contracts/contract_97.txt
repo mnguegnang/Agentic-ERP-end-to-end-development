@@ -1,0 +1,35 @@
+AMENDMENT
+=========
+Contract No.: SA-023-A1
+Date:         2026-03-01
+Buyer:        Adventure Works Cycles, Inc., 1 Microsoft Way, Redmond, WA 98052, USA
+Supplier:     Nordic Precision AB
+Account:      NOR-PRE-010
+Effective:    2026-03-01
+Expiry:       2029-06-30
+Amends:       SA-023
+Subject:      carbon fiber forks
+
+RECITALS
+
+Buyer and Supplier are parties to supply agreement SA-023 dated 2024-04-01 (the "Principal Agreement") and wish to change it as set out below.
+
+SECTION 3 — PRICING AND VOLUME COMMITMENTS (AMENDED)
+
+With effect from 2026-03-01, clause 3.2 of contract SA-023 is deleted and replaced by the following text:
+3.2  Price Stability. Any annual price increase is limited to two and one-half (2.5) percent and may not take effect during the first year of the Initial Term.
+
+SECTION 22 — REMAINING TERMS
+
+All other terms of the Principal Agreement remain unchanged and in full force and effect.
+
+IN WITNESS WHEREOF, the parties have executed this Agreement as of the date first written above.
+
+ADVENTURE WORKS CYCLES, INC.
+By: ______________________________
+Name: Chief Procurement Officer
+
+NORDIC PRECISION AB
+By: ______________________________
+Name: Authorised Signatory
+Date: 2026-03-01

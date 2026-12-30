@@ -40,6 +40,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_EVAL_WORKERS = "1"
 
 RELIABILITY_PREFIX = "erp-reliability"
+CONTRACT_PREFIX = "erp-contract-questions"
 INTENT_PREFIX = "erp-intent-labelled-110"
 FAILURE_SCORER = "failure_category"
 FAILURE_NONE = "none"
@@ -57,6 +58,7 @@ def reliability_records(cases: Iterable[EvalCase]) -> list[dict[str, Any]]:
                 "expected_intent": c.expected_intent,
                 "expect": c.expect,
                 "case_id": c.id,
+                **({"expected": list(c.expected)} if c.expected else {}),
             },
         }
         for c in cases
@@ -69,7 +71,9 @@ def records_sha256(records: list[dict[str, Any]]) -> str:
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
-def dataset_target(cases: Sequence[EvalCase], file_sha: str, *, subset: bool) -> tuple[str, str]:
+def dataset_target(
+    cases: Sequence[EvalCase], file_sha: str, *, subset: bool, prefix: str = RELIABILITY_PREFIX
+) -> tuple[str, str]:
     """(dataset prefix, source key) for an eval run.
 
     The full set is versioned by its file hash (``erp-reliability-vN``). A subset
@@ -79,8 +83,8 @@ def dataset_target(cases: Sequence[EvalCase], file_sha: str, *, subset: bool) ->
     subset must never take a version number of the full eval set.
     """
     if not subset:
-        return RELIABILITY_PREFIX, file_sha
-    return f"{RELIABILITY_PREFIX}-subset", records_sha256(reliability_records(cases))
+        return prefix, file_sha
+    return f"{prefix}-subset", records_sha256(reliability_records(cases))
 
 
 def _version_of(name: str, prefix: str) -> int | None:

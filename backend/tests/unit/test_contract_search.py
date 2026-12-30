@@ -8,7 +8,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from app.agents import contract_agent
 from app.rag import reranker, retriever
-from app.rag.chunker import chunk_text
+from app.rag.chunker import split_contract
+from app.rag.contract_context import tokenize
 from app.rag.retriever import CRAGResult, named_supplier
 from rank_bm25 import BM25Okapi
 
@@ -50,9 +51,10 @@ async def test_agent_searches_only_the_named_suppliers_contracts() -> None:
 
 
 def test_keyword_search_ranks_the_matching_passage_first() -> None:
-    chunks = chunk_text((_CONTRACTS / "contract_01.txt").read_text(encoding="utf-8"))
+    passages = split_contract((_CONTRACTS / "contract_01.txt").read_text(encoding="utf-8"))
+    chunks = [p.text for p in passages]
     meta = [{"id": str(i), "chunk_text": c} for i, c in enumerate(chunks)]
-    index = BM25Okapi([c.lower().split() for c in chunks])
+    index = BM25Okapi([tokenize(c) for c in chunks])
     hits = retriever._bm25_search("force majeure event", meta, index, top_k=1)
     assert "FORCE MAJEURE" in hits[0]["chunk_text"]
 

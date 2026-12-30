@@ -13,15 +13,15 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from app.agents import kg_agent, orchestrator
 from app.agents.answer_checks import contradictions
-from app.rag.chunker import chunk_text
+from app.rag.chunker import split_contract
 
 _CONTRACTS = sorted((Path(__file__).parents[3] / "data" / "contracts").glob("*.txt"))
 
 #: One phrase per contract section that a user would ask for.
 _FACTS = {
-    "payment terms": r"net thirty \(30\) days from the date of Supplier's invoice",
+    "payment terms": r"Invoices fall due fifteen \(15\) days after they are issued",
     "liability exceptions": r"gross negligence or wilful misconduct",
-    "termination notice": r"at any time upon ninety \(90\) days written notice",
+    "termination notice": r"without cause shall give sixty \(60\) days written notice",
     "force majeure": r"SECTION 18 — FORCE MAJEURE",
     "audits": r"up to two \(2\) times per calendar year",
 }
@@ -44,7 +44,7 @@ async def _prompt(**state: object) -> str:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fact", sorted(_FACTS))
 async def test_contract_fact_reaches_the_model_whatever_its_rank(fact: str) -> None:
-    chunks = chunk_text(_CONTRACTS[0].read_text(encoding="utf-8"))
+    chunks = [p.text for p in split_contract(_CONTRACTS[0].read_text(encoding="utf-8"))]
     answer, *_ = [c for c in chunks if re.search(_FACTS[fact], c)]
     others = [c for c in chunks if c != answer]
     docs = [{"chunk_text": c, "supplier_name": "TQ"} for c in [others[0], answer]]

@@ -138,6 +138,11 @@ const Sources: React.FC<SourcesProps> = ({ docs, isDark = true }) => {
                   {(d.score * 100).toFixed(0)}%
                 </span>
               )}
+              {d.label && (
+                <p className={`text-[11px] font-medium pr-12 ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>
+                  {d.label} {d.status}
+                </p>
+              )}
               <p className={`text-[11px] line-clamp-3 pr-12 ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>{d.chunk_text}</p>
             </div>
           ))}

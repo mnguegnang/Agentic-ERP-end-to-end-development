@@ -106,6 +106,16 @@ CREATE TABLE IF NOT EXISTS supply_chain.contracts (
     contract_pdf_path TEXT    NOT NULL,
     embedding_id      UUID                            -- FK to first chunk UUID
 );
+-- Added later, so an existing database needs them too.
+ALTER TABLE supply_chain.contracts
+    ADD COLUMN IF NOT EXISTS contract_number TEXT,     -- SA-022, amendment SA-022-A1
+    ADD COLUMN IF NOT EXISTS contract_type   TEXT,     -- supply | nda | quality | amendment
+    ADD COLUMN IF NOT EXISTS subject         TEXT,
+    ADD COLUMN IF NOT EXISTS terminated_on   DATE,     -- ended before expiry_date
+    ADD COLUMN IF NOT EXISTS parent_contract_id INT    -- amendments only
+        REFERENCES supply_chain.contracts(contract_id);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_contracts_number
+    ON supply_chain.contracts (contract_number);
 
 -- Logistics arcs for MCNF solver  (Blueprint §2.1.1)
 CREATE TABLE IF NOT EXISTS supply_chain.logistics_arcs (
@@ -132,6 +142,11 @@ CREATE TABLE IF NOT EXISTS supply_chain.contract_embeddings (
     -- `seed_contracts --contextualize` runs. Indexed, never shown to users.
     context_prefix TEXT
 );
+ALTER TABLE supply_chain.contract_embeddings
+    ADD COLUMN IF NOT EXISTS context_prefix  TEXT,
+    ADD COLUMN IF NOT EXISTS section         TEXT,     -- 4, EXHIBIT A, or 0 for the opening
+    ADD COLUMN IF NOT EXISTS section_title   TEXT,
+    ADD COLUMN IF NOT EXISTS embedded_sha256 TEXT;     -- a different hash means: embed again
 
 -- IVFFlat cosine index (lists=100 is appropriate for ~100 K vectors)
 CREATE INDEX IF NOT EXISTS idx_contract_emb_ivfflat

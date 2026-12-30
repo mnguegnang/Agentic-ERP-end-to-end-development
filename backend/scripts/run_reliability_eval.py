@@ -8,6 +8,9 @@ MLFLOW_TRACKING_URI to keep traces and run the judges.
     # 20 cases x 4 trials, judged by Claude Haiku (judge != generator)
     python backend/scripts/run_reliability_eval.py --k 4 --limit 20
 
+    # contract questions with known answers: 10 of them, spread over the 6 types
+    python backend/scripts/run_reliability_eval.py --eval-set contracts --k 1 --sample 10
+
     # nightly gate: fail when pass^4 drops below 0.8
     python backend/scripts/run_reliability_eval.py --k 4 --yes --min-pass-hat-k 0.8
 
@@ -38,6 +41,15 @@ def _args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     p.add_argument("--k", type=int, default=4, help="trials per case (pass^k)")
     p.add_argument("--limit", type=int, default=None, help="first N cases only")
+    p.add_argument(
+        "--sample", type=int, default=None, help="N cases spread evenly over the whole set"
+    )
+    p.add_argument(
+        "--eval-set",
+        choices=("reliability", "contracts"),
+        default="reliability",
+        help="reliability: 55 questions over all intents; contracts: 150 contract questions",
+    )
     p.add_argument("--intent", action="append", help="only these intents (repeatable)")
     p.add_argument(
         "--judge-model",
@@ -177,6 +189,26 @@ def _run_judges(records: list[dict], judge_model: str) -> dict:
     }
 
 
+def _eval_set(name: str) -> tuple[Path, str]:
+    """(file, MLflow dataset prefix) of an evaluation set."""
+    from app.evals import mlflow_eval
+    from app.evals.contract_questions import CONTRACT_EVAL_SET_PATH
+    from app.evals.reliability import EVAL_SET_PATH
+
+    if name == "contracts":
+        return CONTRACT_EVAL_SET_PATH, mlflow_eval.CONTRACT_PREFIX
+    return EVAL_SET_PATH, mlflow_eval.RELIABILITY_PREFIX
+
+
+def _select(cases: list, limit: int | None, sample: int | None) -> list:
+    """The first ``limit`` cases, or ``sample`` cases at even distances through the set."""
+    if limit and sample:
+        raise SystemExit("use --limit or --sample, not both")
+    if sample and sample < len(cases):
+        return [cases[i * len(cases) // sample] for i in range(sample)]
+    return cases[:limit] if limit else cases
+
+
 def _main_evaluate(args: argparse.Namespace, cases: list, judge: bool, settings: Any) -> int:
     """Blueprint WP8: k evaluate runs on the versioned dataset, linked to the app version."""
     from app.evals import mlflow_eval
@@ -191,19 +223,20 @@ def _evaluate(args: argparse.Namespace, cases: list, judge: bool, settings: Any)
     import mlflow
     from app import prompts
     from app.evals import judges, mlflow_eval, scorers
-    from app.evals.reliability import EVAL_SET_PATH
     from app.observability import versioning
 
+    set_path, set_prefix = _eval_set(args.eval_set)
     prefix, source_key = mlflow_eval.dataset_target(
         cases,
-        mlflow_eval.file_sha256(EVAL_SET_PATH),
-        subset=bool(args.limit or args.intent),
+        mlflow_eval.file_sha256(set_path),
+        subset=bool(args.limit or args.sample or args.intent),
+        prefix=set_prefix,
     )
     ds = mlflow_eval.sync_dataset(
         prefix,
         mlflow_eval.reliability_records(cases),
         role="eval",
-        source_file=str(EVAL_SET_PATH.name),
+        source_file=set_path.name,
         source_sha256=source_key,
         git_sha=versioning.git_sha(),
     )
@@ -236,7 +269,7 @@ def _evaluate(args: argparse.Namespace, cases: list, judge: bool, settings: Any)
             model_id=mlflow.get_active_model_id(),
             lineage=lineage,
             run_name=f"reliability-pass^{args.k}",
-            intent_of={c.id: c.expected_intent for c in cases},
+            intent_of={c.id: c.category or c.expected_intent for c in cases},
         )
     finally:
         close_loop()
@@ -281,10 +314,10 @@ def main() -> int:
         print(f"{', '.join(missing)} not set: the agent cannot run.", file=sys.stderr)
         return 2
 
-    cases = load_eval_set()
+    cases = load_eval_set(_eval_set(args.eval_set)[0])
     if args.intent:
         cases = [c for c in cases if c.expected_intent in set(args.intent)]
-    cases = cases[: args.limit] if args.limit else cases
+    cases = _select(cases, args.limit, args.sample)
     judge = not args.no_judge
     calls = len(cases) * args.k * _LLM_CALLS_PER_TRIAL + (len(cases) * args.k if judge else 0)
     print(f"{len(cases)} cases x {args.k} trials: about {calls} LLM calls.")

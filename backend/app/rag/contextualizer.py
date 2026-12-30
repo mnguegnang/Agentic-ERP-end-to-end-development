@@ -23,6 +23,7 @@ import numpy as np
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from app.prompts import get_prompt
+from app.rag.contract_context import indexed_text
 
 logger = logging.getLogger(__name__)
 
@@ -67,9 +68,14 @@ async def contextualize_existing(
     Costs 1 LLM call per chunk. Returns the number of chunks updated.
     """
     rows = await conn.fetch("""
-        SELECT ce.id, ce.chunk_text, c.contract_pdf_path
+        SELECT ce.id, ce.chunk_text, ce.section, ce.section_title, c.contract_pdf_path,
+               c.contract_number, c.contract_type, c.subject, c.supplier_id,
+               c.effective_date, c.expiry_date, p.contract_number AS parent_number,
+               v.name AS supplier_name
         FROM supply_chain.contract_embeddings ce
         JOIN supply_chain.contracts c ON c.contract_id = ce.contract_id
+        JOIN purchasing.vendor v ON v.business_entity_id = c.supplier_id
+        LEFT JOIN supply_chain.contracts p ON p.contract_id = c.parent_contract_id
         WHERE ce.context_prefix IS NULL
         ORDER BY ce.contract_id, ce.chunk_index
         """)
@@ -80,7 +86,7 @@ async def contextualize_existing(
         if path not in documents:
             documents[path] = Path(path).read_text(encoding="utf-8")
         context = await contextualize_chunk(llm, documents[path], row["chunk_text"])
-        vector = embed([contextualized_text(row["chunk_text"], context)])[0]
+        vector = embed([indexed_text({**row, "context_prefix": context})])[0]
         await conn.execute(
             "UPDATE supply_chain.contract_embeddings "
             "SET context_prefix = $1, embedding = $2 WHERE id = $3",

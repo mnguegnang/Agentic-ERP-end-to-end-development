@@ -48,7 +48,7 @@ Agentic ERP Supply Chain Copilot is a production-grade multi-agent system that a
 
 DSPy optimization (MIPROv2 `auto=medium`, Claude Haiku 4.5), measured by 5-fold cross-validation on 100 hand-labelled queries (10 per intent) — each query scored by a fold model that never trained on it, so no train/test contamination — lifts held-out intent accuracy from **91.0% → 99.0%** (**+8.0 ± 4.5 pp**, every fold improved). No hand-authored prompt: the optimizer selects instructions and few-shot demonstrations against the accuracy metric. Reproduce with `python backend/scripts/crossval_intent_classifier.py --llm haiku`. Caveats: single-annotator labels reflecting the author's anticipated query distribution (not production traffic); the compiled program adds per-query latency over the zero-shot path. This figure was measured before the 11th intent (`out_of_scope_or_help`) was added. The labelled set now has 110 queries, so the command above measures a different set; re-run it after recompiling the classifier.
 
-**CRAG Pipeline** — BGE-large-en-v1.5 embeddings → pgvector cosine + BM25 → RRF@60 fusion → CrossEncoder rerank (ms-marco-MiniLM-L-12-v2) → per-document LLM relevance labeling in one batched call. Irrelevant chunks are dropped individually rather than gating on the top-1 result; if every chunk is irrelevant, the query is rewritten once and retrieval is retried before returning `no_answer`. A question that names one supplier searches only that supplier's contracts, and every kept passage is sent to the answering model in full.
+**CRAG Pipeline** — BGE-large-en-v1.5 embeddings → pgvector cosine + BM25 → RRF@60 fusion → CrossEncoder rerank (ms-marco-MiniLM-L-12-v2) → per-document LLM relevance labeling in one batched call. Irrelevant chunks are dropped individually rather than gating on the top-1 result; if every chunk is irrelevant, the query is rewritten once and retrieval is retried before returning `no_answer`. Contracts are split at their section headings, and every passage carries a label (contract number, supplier, type, dates, section) for search and for the answer. The search is limited to the suppliers or contract numbers named in the question and to contracts in force, unless the question gives a year or asks about expired ones. A clause changed by an amendment is always returned together with that amendment.
 
 **Quota-exhaustion LLM fallback**: with `llm.provider: openai_compatible`, a call that fails with an `openai.RateLimitError` (HTTP 429) is retried once on Claude Haiku 4.5. Any other exception propagates unchanged. With the default Anthropic provider, or without `ANTHROPIC_API_KEY`, there is no fallback model.
 
@@ -128,7 +128,7 @@ Wait for all services to be healthy, then:
 ```bash
 python backend/scripts/seed_adventureworks.py   # AdventureWorks ERP data + pgvector embeddings
 python -m backend.scripts.seed_neo4j            # 14 suppliers, 9 components, 4 products, supply-chain graph
-python backend/scripts/seed_contracts.py        # 20 synthetic supplier contracts → CRAG embeddings
+python backend/scripts/seed_contracts.py        # 100 synthetic contracts and amendments → CRAG embeddings
 ```
 
 > `seed_neo4j.py` must run as a module (`python -m backend.scripts.seed_neo4j`), not as a direct file path — it imports `backend.scripts.seed_adventureworks`, which only resolves when the repo root is on `sys.path`.

@@ -1,0 +1,34 @@
+AMENDMENT
+=========
+Contract No.: SA-026-A1
+Date:         2026-04-01
+Buyer:        Adventure Works Cycles, Inc., 1 Microsoft Way, Redmond, WA 98052, USA
+Supplier:     Australian Iron Ore Co.
+Account:      AUS-IRN-011
+Effective:    2026-04-01
+Expiry:       2029-06-30
+Amends:       SA-026
+Subject:      iron ore fines
+
+RECITALS
+
+Buyer and Supplier are parties to supply agreement SA-026 dated 2024-05-01 (the "Principal Agreement") and wish to change it as set out below.
+
+SECTION 21 — ADMINISTRATION (AMENDED)
+
+With effect from 2026-04-01: Purchase Orders and invoices under the Principal Agreement are exchanged electronically through the Buyer's supplier portal. Paper copies are no longer required.
+
+SECTION 22 — REMAINING TERMS
+
+All other terms of the Principal Agreement remain unchanged and in full force and effect.
+
+IN WITNESS WHEREOF, the parties have executed this Agreement as of the date first written above.
+
+ADVENTURE WORKS CYCLES, INC.
+By: ______________________________
+Name: Chief Procurement Officer
+
+AUSTRALIAN IRON ORE CO.
+By: ______________________________
+Name: Authorised Signatory
+Date: 2026-04-01

@@ -6,14 +6,18 @@ Pipeline:
     3. BM25Okapi sparse search over corpus loaded lazily from Postgres.
     4. Reciprocal Rank Fusion (k=60) to merge candidate lists.
     5. CrossEncoder re-rank to final top-K.
-    6. LLM relevance evaluation on the best chunk (CRAG gate).
+    6. Amendments that changed a retrieved section are added.
+    7. LLM relevance evaluation of every passage (CRAG gate).
+
+Steps 2-5 search only the contracts the question can be about
+(``contract_context.search_groups``).
 """
 
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import logging
-import re
 import time
 from dataclasses import dataclass
 
@@ -26,7 +30,19 @@ from app.config import get_settings
 from app.observability.request_context import mark_degraded
 from app.observability.spans import set_current_attribute, tool_span
 from app.observability.spans import span as span_of
-from app.rag.contextualizer import contextualized_text
+from app.rag.contract_context import (
+    REGISTER_ID,
+    add_amendments,
+    asks_for_list,
+    indexed_text,
+    list_passages,
+    named_suppliers,
+    passage_label,
+    search_groups,
+    status_text,
+    tokenize,
+    without_names,
+)
 from app.rag.evaluator import (
     AMBIGUOUS,
     CORRECT,
@@ -117,11 +133,13 @@ async def _pgvector_search(
     supplier_id: int | None,
     top_k: int,
     dsn: str,
+    contract_ids: frozenset[int] | None = None,
 ) -> list[dict]:
     """Cosine similarity search via pgvector over supply_chain.contract_embeddings.
 
     ``supplier_id`` lives on supply_chain.contracts (not on the chunk rows), so
     supplier filtering joins through the contract_id foreign key.
+    ``contract_ids`` restricts the search to these contracts.
     """
     try:
         # Strip asyncpg prefix if present (e.g. "postgresql+asyncpg://...")
@@ -137,34 +155,22 @@ async def _pgvector_search(
         # deterministic; on this corpus that is effectively free.
         await conn.execute(f"SET ivfflat.probes = {_IVFFLAT_PROBES}")
 
-        if supplier_id is not None:
-            rows = await conn.fetch(
-                """
-                SELECT ce.id::text AS id, ce.chunk_text, ce.contract_id, c.supplier_id,
-                       1 - (ce.embedding <=> $1::vector) AS score
-                FROM supply_chain.contract_embeddings ce
-                JOIN supply_chain.contracts c ON ce.contract_id = c.contract_id
-                WHERE c.supplier_id = $2
-                ORDER BY ce.embedding <=> $1::vector
-                LIMIT $3
-                """,
-                embedding,
-                supplier_id,
-                top_k,
-            )
-        else:
-            rows = await conn.fetch(
-                """
-                SELECT ce.id::text AS id, ce.chunk_text, ce.contract_id, c.supplier_id,
-                       1 - (ce.embedding <=> $1::vector) AS score
-                FROM supply_chain.contract_embeddings ce
-                JOIN supply_chain.contracts c ON ce.contract_id = c.contract_id
-                ORDER BY ce.embedding <=> $1::vector
-                LIMIT $2
-                """,
-                embedding,
-                top_k,
-            )
+        rows = await conn.fetch(
+            """
+            SELECT ce.id::text AS id, ce.chunk_text, ce.contract_id, c.supplier_id,
+                   1 - (ce.embedding <=> $1::vector) AS score
+            FROM supply_chain.contract_embeddings ce
+            JOIN supply_chain.contracts c ON ce.contract_id = c.contract_id
+            WHERE ($2::int IS NULL OR c.supplier_id = $2)
+              AND ($3::int[] IS NULL OR ce.contract_id = ANY($3))
+            ORDER BY ce.embedding <=> $1::vector
+            LIMIT $4
+            """,
+            embedding,
+            supplier_id,
+            None if contract_ids is None else sorted(contract_ids),
+            top_k,
+        )
         await conn.close()
         return [dict(r) for r in rows]
     except Exception as exc:
@@ -210,6 +216,26 @@ async def _load_bm25_corpus(
     return meta, index
 
 
+_CORPUS_SQL = """
+SELECT ce.id::text AS id, ce.chunk_text, ce.contract_id, ce.context_prefix, ce.section,
+       ce.section_title, c.supplier_id, v.name AS supplier_name, c.contract_number,
+       c.contract_type, c.subject, c.effective_date, c.expiry_date, c.terminated_on,
+       p.contract_number AS parent_number
+FROM supply_chain.contract_embeddings ce
+JOIN supply_chain.contracts c ON ce.contract_id = c.contract_id
+JOIN purchasing.vendor v ON v.business_entity_id = c.supplier_id
+LEFT JOIN supply_chain.contracts p ON p.contract_id = c.parent_contract_id
+{where}
+ORDER BY ce.contract_id, ce.chunk_index
+"""
+_LEGACY_CORPUS_SQL = """
+SELECT ce.id::text AS id, ce.chunk_text, ce.contract_id, c.supplier_id
+FROM supply_chain.contract_embeddings ce
+JOIN supply_chain.contracts c ON ce.contract_id = c.contract_id
+{where}
+"""
+
+
 async def _build_bm25_corpus(
     supplier_id: int | None,
     dsn: str,
@@ -223,24 +249,18 @@ async def _build_bm25_corpus(
         conn = await asyncpg.connect(raw_dsn)
         where = "WHERE c.supplier_id = $1" if supplier_id is not None else ""
         params = (supplier_id,) if supplier_id is not None else ()
-        base = (
-            "SELECT ce.id::text AS id, ce.chunk_text, ce.contract_id, c.supplier_id{extra} "
-            "FROM supply_chain.contract_embeddings ce "
-            "JOIN supply_chain.contracts c ON ce.contract_id = c.contract_id "
-        )
         try:
-            rows = await conn.fetch(base.format(extra=", ce.context_prefix") + where, *params)
+            rows = await conn.fetch(_CORPUS_SQL.format(where=where), *params)
         except asyncpg.exceptions.UndefinedColumnError:
-            # Database created before contextual retrieval: index the chunks alone.
-            rows = await conn.fetch(base.format(extra="") + where, *params)
+            # Database seeded before passages carried a contract number and a section.
+            rows = await conn.fetch(_LEGACY_CORPUS_SQL.format(where=where), *params)
         await conn.close()
-        meta = [dict(r) for r in rows]
+        meta = [
+            {k: str(v) if isinstance(v, dt.date) else v for k, v in dict(r).items()} for r in rows
+        ]
         if not meta:
             return [], None
-        tokenised = [
-            contextualized_text(r["chunk_text"], r.get("context_prefix")).lower().split()
-            for r in meta
-        ]
+        tokenised = [tokenize(indexed_text(r)) for r in meta]
         return meta, BM25Okapi(tokenised)
     except Exception as exc:
         logger.warning("BM25 corpus load failed: %s", exc)
@@ -248,15 +268,11 @@ async def _build_bm25_corpus(
 
 
 # ---------------------------------------------------------------------------
-# Supplier named in the question. Contracts share one template, and only the
-# first passage of each names its supplier, so without this filter the search
-# returns the right clause of the wrong contract (evaluation 2026-12-23, K4).
+# Supplier named in the question. Contracts have the same clauses, so without
+# this filter the search returns the right clause of the wrong contract
+# (evaluation 2026-12-23, K4).
 # ---------------------------------------------------------------------------
 _SUPPLIER_CACHE: tuple[float, dict[int, str]] | None = None
-_LEGAL_FORM = re.compile(
-    r"[\s,]+(?:gmbh|ab|ag|kg|co|corp|corporation|inc|ltd|limited|llc|plc|sa|srl|bv|nv)\.?$",
-    re.IGNORECASE,
-)
 
 
 async def supplier_names() -> dict[int, str]:
@@ -284,17 +300,11 @@ async def supplier_names() -> dict[int, str]:
 
 
 def named_supplier(query: str, names: dict[int, str]) -> int | None:
-    """Id of the one supplier the question names, with or without its legal form.
+    """Id of the one supplier the question names.
 
     None when no supplier or more than one is named: a comparison needs both.
     """
-
-    def mentioned(name: str) -> bool:
-        return re.search(rf"(?<!\w){re.escape(name)}(?!\w)", query, re.IGNORECASE) is not None
-
-    found = {sid for sid, name in names.items() if mentioned(name)}
-    if not found:
-        found = {sid for sid, name in names.items() if mentioned(_LEGAL_FORM.sub("", name))}
+    found = named_suppliers(query, names)
     return found.pop() if len(found) == 1 else None
 
 
@@ -303,11 +313,16 @@ def _bm25_search(
     meta: list[dict],
     bm25_index: BM25Okapi,
     top_k: int,
+    contract_ids: frozenset[int] | None = None,
 ) -> list[dict]:
     """Return top-k BM25Okapi results sorted by descending score."""
-    tokens = query.lower().split()
-    scores = bm25_index.get_scores(tokens)
-    ranked_indices = sorted(range(len(scores)), key=lambda i: scores[i], reverse=True)
+    scores = bm25_index.get_scores(tokenize(query))
+    allowed = (
+        i
+        for i in range(len(scores))
+        if contract_ids is None or meta[i]["contract_id"] in contract_ids
+    )
+    ranked_indices = sorted(allowed, key=lambda i: scores[i], reverse=True)
     return [meta[i] for i in ranked_indices[:top_k]]
 
 
@@ -318,10 +333,8 @@ async def _hybrid_retrieve(
 ) -> list[dict] | None:
     """Embed → dense + sparse → RRF → rerank.  None signals an embedding error."""
     s = get_settings()
-    rag_cfg = s.rag_config
-    dense_k, sparse_k = effective_top_k(rag_cfg, top_k)
 
-    # 1. Embed query
+    # Embed the query
     try:
         embedder = _get_embedder()
         # CPU-bound model call: run it in a worker thread, not on the event loop
@@ -332,31 +345,65 @@ async def _hybrid_retrieve(
         logger.warning("Embedding failed: %s", exc)
         return None
 
-    # 2. Dense (pgvector) + sparse-corpus load in parallel via asyncio.gather
-    async def _dense() -> list[dict]:
-        with tool_span(
-            "crag.dense_search",
-            inputs={"vector_length": len(query_vec), "top_k": dense_k},
-            attributes={"ivfflat.probes": _IVFFLAT_PROBES},
-        ) as span:
-            found = await _pgvector_search(query_vec, supplier_id, dense_k, s.database_url)
-            span.set_outputs(_ids_and_scores(found))
-            return found
+    corpus, index = await _load_bm25_corpus(supplier_id, s.database_url)
+    today = dt.date.today()
+    groups = search_groups(query, corpus, today)
+    # A comparison gets its share of passages per contract or supplier; one
+    # ranking for all would let one side take every place.
+    share = top_k if len(groups) == 1 else -(-top_k // len(groups))
+    found: list[dict] = []
+    for contract_ids in groups:
+        focus = query
+        if len(groups) > 1:
+            focus = without_names(
+                query, [r for g in groups for r in corpus if g and r["contract_id"] in g]
+            )
+        found += await _search_group(
+            focus, query_vec, supplier_id, contract_ids, corpus, index, share
+        )
+    if asks_for_list(query):
+        found = list_passages(query, found, corpus, today)
+    return [
+        (
+            {**doc, "label": passage_label(doc), "status": status_text(doc, today)}
+            if doc.get("contract_number")
+            else doc
+        )
+        for doc in add_amendments(found, corpus, today)
+    ]
 
-    dense_task = _dense()
-    corpus_task = _load_bm25_corpus(supplier_id, s.database_url)
-    dense_results, (bm25_meta, bm25_index) = await asyncio.gather(dense_task, corpus_task)
 
-    # 3. BM25 sparse search
+async def _search_group(
+    query: str,
+    query_vec: list[float],
+    supplier_id: int | None,
+    contract_ids: frozenset[int] | None,
+    corpus: list[dict],
+    index: BM25Okapi | None,
+    top_k: int,
+) -> list[dict]:
+    """Dense and keyword search in one set of contracts, fused and reranked."""
+    s = get_settings()
+    dense_k, sparse_k = effective_top_k(s.rag_config, top_k)
+
+    with tool_span(
+        "crag.dense_search",
+        inputs={"vector_length": len(query_vec), "top_k": dense_k},
+        attributes={"ivfflat.probes": _IVFFLAT_PROBES},
+    ) as span:
+        dense_results = await _pgvector_search(
+            query_vec, supplier_id, dense_k, s.database_url, contract_ids
+        )
+        span.set_outputs(_ids_and_scores(dense_results))
+
     sparse_results: list[dict] = []
-    if bm25_index is not None and bm25_meta:
+    if index is not None and corpus:
         with tool_span("crag.bm25_search", inputs={"top_k": sparse_k}) as span:
             sparse_results = await asyncio.to_thread(
-                _bm25_search, query, bm25_meta, bm25_index, sparse_k
+                _bm25_search, query, corpus, index, sparse_k, contract_ids
             )
             span.set_outputs({"ids": _doc_ids(sparse_results)})
 
-    # 4. RRF fusion
     with span_of(
         "crag.rrf",
         "TASK",
@@ -366,18 +413,10 @@ async def _hybrid_retrieve(
         fused = reciprocal_rank_fusion(dense_results, sparse_results, k=_RRF_K)
         span.set_outputs({"ids": _doc_ids(fused)})
 
-    # The dense query does not return the context prefix; the reranker reads it.
-    prefixes = {str(m.get("id")): m.get("context_prefix") for m in bm25_meta}
-    fused = [
-        (
-            {**doc, "context_prefix": prefixes[str(doc.get("id"))]}
-            if prefixes.get(str(doc.get("id")))
-            else doc
-        )
-        for doc in fused
-    ]
+    # The dense query returns only the passage; the contract fields come from the corpus.
+    fields = {str(row.get("id")): row for row in corpus}
+    fused = [{**fields.get(str(doc.get("id")), {}), **doc} for doc in fused]
 
-    # 5. CrossEncoder re-rank
     with span_of(
         "crag.rerank",
         "RERANKER",
@@ -398,7 +437,11 @@ async def _evaluate_documents(query: str, reranked: list[dict]) -> CRAGResult | 
     with span_of("crag.relevance_gate", "EVALUATOR", inputs={"ids": _doc_ids(reranked)}) as span:
         labels = await evaluate_relevance_batch(query, reranked)
         span.set_outputs({doc_id: label for doc_id, label in zip(_doc_ids(reranked), labels)})
-    kept = [doc for doc, label in zip(reranked, labels) if label != INCORRECT]
+    kept = [
+        doc
+        for doc, label in zip(reranked, labels)
+        if label != INCORRECT or doc.get("id") == REGISTER_ID
+    ]
     if not kept:
         return None
     evaluation = CORRECT if CORRECT in labels else AMBIGUOUS

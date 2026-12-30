@@ -1,0 +1,49 @@
+QUALITY AGREEMENT
+=================
+Contract No.: QA-006
+Date:         2024-03-01
+Buyer:        Adventure Works Cycles, Inc., 1 Microsoft Way, Redmond, WA 98052, USA
+Supplier:     TQ-Sub Components GmbH
+Account:      TQ-SUB-006
+Effective:    2024-03-01
+Expiry:       2029-12-31
+Subject:      quality assurance
+
+SECTION 1 — SCOPE
+
+1.1  This Agreement applies to all Goods that Supplier delivers under any supply agreement with the Buyer. The supply agreement prevails in commercial matters, this Agreement in quality matters.
+
+SECTION 2 — QUALITY TARGET
+
+2.1  A quarterly defect rate above 250 ppm is a breach of the quality target.
+
+SECTION 3 — DEFECT NOTIFICATION
+
+3.1  Supplier shall inform the Buyer within forty-eight (48) hours when it suspects that defective Goods have been shipped.
+
+SECTION 4 — CORRECTIVE ACTION
+
+4.1  Supplier shall submit a complete 8D corrective action report within ten (10) business days of a complaint.
+
+SECTION 5 — QUALITY RECORDS
+
+5.1  Supplier shall keep inspection and test records for ten (10) years.
+
+SECTION 6 — CHANGE MANAGEMENT
+
+6.1  Supplier shall announce changes to materials, processes, or production sites sixty (60) days in advance and shall not introduce them without written approval.
+
+SECTION 7 — TERM
+
+7.1  This Agreement starts on 2024-03-01 and ends on 2029-12-31.
+
+IN WITNESS WHEREOF, the parties have executed this Agreement as of the date first written above.
+
+ADVENTURE WORKS CYCLES, INC.
+By: ______________________________
+Name: Chief Procurement Officer
+
+TQ-SUB COMPONENTS GMBH
+By: ______________________________
+Name: Authorised Signatory
+Date: 2024-03-01

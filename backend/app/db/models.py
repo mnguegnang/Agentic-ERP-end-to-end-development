@@ -136,6 +136,11 @@ class Contract(Base):
     expiry_date = Column(Date, nullable=False)
     contract_pdf_path = Column(Text, nullable=False)
     embedding_id = Column(UUID(as_uuid=True))  # FK to first chunk
+    contract_number = Column(Text, unique=True)
+    contract_type = Column(Text)  # supply | nda | quality | amendment
+    subject = Column(Text)
+    terminated_on = Column(Date)
+    parent_contract_id = Column(Integer, ForeignKey("supply_chain.contracts.contract_id"))
 
 
 class LogisticsArc(Base):
@@ -166,3 +171,6 @@ class ContractEmbedding(Base):
     chunk_text = Column(Text, nullable=False)
     embedding = Column(Vector(1024))
     context_prefix = Column(Text, nullable=True)  # contextual retrieval (P7a)
+    section = Column(Text)
+    section_title = Column(Text)
+    embedded_sha256 = Column(Text)

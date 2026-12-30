@@ -98,6 +98,12 @@ Return exactly one label per chunk, in the same order as the chunks.
 Respond ONLY with valid JSON matching the schema."""
 
 
+def _with_source(doc: dict) -> str:
+    """Passage preceded by its contract and status, without which "net 30 days" is ambiguous."""
+    source = " ".join(str(doc[k]) for k in ("label", "status") if doc.get(k))
+    return f"({source}) {doc['chunk_text']}" if source else str(doc["chunk_text"])
+
+
 async def evaluate_relevance_batch(query: str, docs: list[dict]) -> list[str]:
     """Label the relevance of every retrieved chunk in ONE LLM call (CRAG).
 
@@ -115,9 +121,7 @@ async def evaluate_relevance_batch(query: str, docs: list[dict]) -> list[str]:
     if not to_eval:
         return labels
 
-    numbered = "\n\n".join(
-        f"[{n + 1}] {doc.get('chunk_text') or ''}" for n, (_, doc) in enumerate(to_eval)
-    )
+    numbered = "\n\n".join(f"[{n + 1}] {_with_source(doc)}" for n, (_, doc) in enumerate(to_eval))
     try:
         llm = make_chat_model(512)
         structured = with_quota_fallback(

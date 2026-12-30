@@ -25,7 +25,6 @@ from neo4j import AsyncGraphDatabase
 from backend.scripts.seed_adventureworks import (
     BOM_ROWS,
     COMPONENTS,
-    CONTRACT_DEFS,
     DISTRIBUTION_CENTERS,
     PRODUCTS,
     SUPPLIER_PROVIDES,
@@ -165,33 +164,35 @@ async def _seed_distribution_centers(session, dc_ids: list[int]) -> None:
     logger.info("Seeded %d DistributionCenter nodes.", len(DISTRIBUTION_CENTERS))
 
 
-async def _seed_contracts(session, contract_ids: list[int], supplier_ids: list[int]) -> None:
-    """Merge (:Contract) nodes and (:Supplier)-[:BOUND_BY]->(:Contract)."""
-    for i, (sup_idx, eff, exp) in enumerate(CONTRACT_DEFS):
-        cid = contract_ids[i]
-        vid = supplier_ids[sup_idx]
-        await session.run(
-            """
-            MERGE (x:Contract {id: $id})
-            SET x.effective_date = $eff,
-                x.expiry_date = $exp,
-                x.supplier_id = $supplier_id
-            """,
-            id=cid,
-            eff=eff,
-            exp=exp,
-            supplier_id=vid,
-        )
-        await session.run(
-            """
-            MATCH (s:Supplier {id: $supplier_id})
-            MATCH (x:Contract {id: $contract_id})
-            MERGE (s)-[:BOUND_BY]->(x)
-            """,
-            supplier_id=vid,
-            contract_id=cid,
-        )
-    logger.info("Seeded %d Contract nodes.", len(CONTRACT_DEFS))
+async def _seed_contracts(session, contracts: list[dict]) -> None:
+    """Merge (:Contract) nodes and (:Supplier)-[:BOUND_BY]->(:Contract).
+
+    Contract nodes that no longer exist in PostgreSQL are removed first; before,
+    a re-created contract table left the old numbers in the graph.
+    """
+    await session.run(
+        "MATCH (x:Contract) WHERE NOT x.id IN $ids DETACH DELETE x",
+        ids=[c["contract_id"] for c in contracts],
+    )
+    await session.run(
+        """
+        UNWIND $contracts AS c
+        MERGE (x:Contract {id: c.contract_id})
+        SET x.name = c.contract_number,
+            x.contract_type = c.contract_type,
+            x.subject = c.subject,
+            x.effective_date = c.effective_date,
+            x.expiry_date = c.expiry_date,
+            x.supplier_id = c.supplier_id
+        WITH x, c
+        MATCH (s:Supplier {id: c.supplier_id})
+        OPTIONAL MATCH (other:Supplier)-[old:BOUND_BY]->(x) WHERE other <> s
+        DELETE old
+        MERGE (s)-[:BOUND_BY]->(x)
+        """,
+        contracts=contracts,
+    )
+    logger.info("Seeded %d Contract nodes.", len(contracts))
 
 
 async def _seed_relationships(
@@ -286,8 +287,8 @@ async def _seed_relationships(
 # ---------------------------------------------------------------------------
 
 
-async def _fetch_pg_ids() -> tuple[list[int], list[int], list[int], list[int], list[int]]:
-    """Return (supplier_ids, component_ids, product_ids, dc_ids, contract_ids)."""
+async def _fetch_pg_ids() -> tuple[list[int], list[int], list[int], list[int], list[dict]]:
+    """Return (supplier_ids, component_ids, product_ids, dc_ids, contracts)."""
     import asyncpg
 
     settings = get_settings()
@@ -320,15 +321,21 @@ async def _fetch_pg_ids() -> tuple[list[int], list[int], list[int], list[int], l
                 "SELECT dc_id FROM supply_chain.distribution_centers ORDER BY dc_id"
             )
         ]
-        contract_ids = [
-            row["contract_id"]
+        contracts = [
+            {
+                **dict(row),
+                "effective_date": str(row["effective_date"]),
+                "expiry_date": str(row["expiry_date"]),
+            }
             for row in await conn.fetch(
-                "SELECT contract_id FROM supply_chain.contracts ORDER BY contract_id"
+                "SELECT contract_id, contract_number, contract_type, subject, supplier_id, "
+                "effective_date, expiry_date FROM supply_chain.contracts "
+                "WHERE contract_number IS NOT NULL ORDER BY contract_id"
             )
         ]
     finally:
         await conn.close()
-    return supplier_ids, component_ids, product_ids_raw, dc_ids, contract_ids
+    return supplier_ids, component_ids, product_ids_raw, dc_ids, contracts
 
 
 # ---------------------------------------------------------------------------
@@ -340,7 +347,7 @@ async def main() -> None:
     """Seed Neo4j KG. Requires seed_adventureworks.py to have run first."""
     settings = get_settings()
     logger.info("Fetching IDs from PostgreSQL…")
-    supplier_ids, component_ids, product_ids, dc_ids, contract_ids = await _fetch_pg_ids()
+    supplier_ids, component_ids, product_ids, dc_ids, contracts = await _fetch_pg_ids()
 
     if len(supplier_ids) != len(SUPPLIERS):
         msg = (
@@ -359,7 +366,7 @@ async def main() -> None:
             await _seed_products(session, product_ids)
             await _seed_work_centers(session)
             await _seed_distribution_centers(session, dc_ids)
-            await _seed_contracts(session, contract_ids, supplier_ids)
+            await _seed_contracts(session, contracts)
             await _seed_relationships(session, supplier_ids, component_ids, product_ids)
     finally:
         await driver.close()
@@ -371,7 +378,7 @@ async def main() -> None:
         len(component_ids),
         len(product_ids),
         len(dc_ids),
-        len(contract_ids),
+        len(contracts),
     )
 
 

@@ -70,8 +70,8 @@ rag:
   chunk_overlap: 50
   embedding_model: "BAAI/bge-large-en-v1.5"
   embedding_prefix: "Represent this document for retrieval: "
-  bm25_top_k: 20
-  dense_top_k: 20
+  top_k_sparse: 20                     # keyword-search candidates before reranking
+  top_k_dense: 20                      # embedding-search candidates before reranking
   rrf_k: 60                            # Reciprocal Rank Fusion smoothing constant
   reranker_model: "cross-encoder/ms-marco-MiniLM-L-12-v2"
   final_top_k: 5

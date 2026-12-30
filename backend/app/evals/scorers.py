@@ -6,7 +6,8 @@ out of aggregates). ``failure_category`` returns the ``judge_trial`` failure
 code, so the failure taxonomy keeps one source of truth.
 
 ``outputs`` is ``WsResponse.model_dump()``; ``expectations`` holds
-``expected_intent`` and ``expect`` (answer / clarify / help) from the dataset.
+``expected_intent`` and ``expect`` (answer / clarify / help / not_found) from the
+dataset, and for contract questions the ``expected`` values.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ def _case(inputs: dict[str, Any], expectations: dict[str, Any]) -> EvalCase:
         query=str((inputs or {}).get("query", "")),
         expected_intent=str(expectations["expected_intent"]),
         expect=str(expectations["expect"]),
+        expected=tuple(expectations.get("expected") or ()),
     )
 
 
@@ -55,6 +57,9 @@ def check_behaviour(outputs: dict[str, Any], expectations: dict[str, Any]) -> tu
     else:
         got = "answer"
     want = expectations.get("expect")
+    if want == "not_found" and got == "answer":
+        # Same response shape as an answer; failure_category judges the content.
+        got = "not_found"
     return got == want, f"behaviour {got!r}, expected {want!r}"
 
 
@@ -68,6 +73,8 @@ def check_solver_status(outputs: dict[str, Any]) -> tuple[bool, str]:
 def check_contract(outputs: dict[str, Any], expectations: dict[str, Any]) -> tuple[bool, str]:
     if expectations.get("expected_intent") != "contract_query":
         return True, "not a contract question"
+    if expectations.get("expect") == "not_found":
+        return True, "the contracts do not cover this question"
     n = len(outputs.get("rag_documents") or [])
     return n > 0, f"{n} contract chunks retrieved"
 

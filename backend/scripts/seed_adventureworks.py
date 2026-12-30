@@ -12,12 +12,13 @@ Usage:
 from __future__ import annotations
 
 import asyncio
-import datetime
 import logging
+import re
 from pathlib import Path
 
 import asyncpg
 from app.config import get_settings
+from app.db.contract_corpus import CORPUS
 
 logger = logging.getLogger(__name__)
 
@@ -108,29 +109,9 @@ SUPPLIER_PROVIDES: list[tuple[int, int]] = [
     (9, 8),           # Nordic Precision → Carbon Fork
 ]
 
-# Contracts: (supplier_idx, effective YYYY-MM-DD, expiry YYYY-MM-DD)
-# 14 suppliers × mixed count = 20 contracts
+# Contracts: (supplier_idx, effective YYYY-MM-DD, expiry YYYY-MM-DD), see app/db/contract_corpus.py
 CONTRACT_DEFS: list[tuple[int, str, str]] = [
-    (0,  "2024-01-01", "2026-12-31"),
-    (0,  "2025-01-01", "2027-12-31"),
-    (1,  "2023-06-01", "2025-12-31"),
-    (1,  "2025-07-01", "2027-06-30"),
-    (2,  "2024-03-01", "2026-02-28"),
-    (2,  "2024-09-01", "2026-08-31"),
-    (3,  "2024-01-15", "2025-12-31"),
-    (3,  "2025-02-01", "2027-01-31"),
-    (4,  "2023-01-01", "2026-12-31"),
-    (4,  "2025-06-01", "2028-05-31"),
-    (5,  "2024-04-01", "2026-03-31"),
-    (5,  "2025-04-01", "2027-03-31"),
-    (6,  "2024-07-01", "2026-06-30"),
-    (7,  "2023-10-01", "2025-09-30"),
-    (8,  "2024-02-01", "2026-01-31"),
-    (9,  "2024-05-01", "2026-04-30"),
-    (10, "2024-08-01", "2026-07-31"),
-    (11, "2024-11-01", "2026-10-31"),
-    (12, "2025-01-01", "2026-12-31"),
-    (13, "2025-03-01", "2027-02-28"),
+    (c.supplier_idx, str(c.effective), str(c.expiry)) for c in CORPUS
 ]
 # fmt: on
 
@@ -165,7 +146,11 @@ def _build_dsn(database_url: str) -> str:
 
 
 def _split_sql(sql: str) -> list[str]:
-    """Split semi-colon-delimited SQL into individual statements (no dollar-quoting)."""
+    """Split semicolon-delimited SQL into statements (no dollar-quoting).
+
+    Comments go first: a semicolon inside one used to cut a statement in two.
+    """
+    sql = re.sub(r"--[^\n]*", "", sql)
     stmts = [s.strip() for s in sql.split(";") if s.strip()]
     return stmts
 
@@ -192,6 +177,65 @@ async def _vendor_exists(conn: asyncpg.Connection, account_number: str) -> bool:
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
+
+
+async def seed_contract_rows(conn: asyncpg.Connection, vendor_ids: list[int]) -> None:
+    """Insert or update the 100 contract records, one per contract number.
+
+    The key is the contract number, not the file path: the same file reached by
+    two spellings of its path used to give two copies of every contract. A row
+    from before contract numbers existed is taken over by its file name.
+    """
+    logger.info("Seeding %d contract records…", len(CORPUS))
+    ids: dict[str, int] = {}
+    async with conn.transaction():
+        for spec in CORPUS:  # an amendment always comes after its agreement
+            contract_id = await conn.fetchval(
+                """
+                SELECT contract_id FROM supply_chain.contracts
+                WHERE contract_number = $1
+                   OR (contract_number IS NULL AND contract_pdf_path LIKE '%/' || $2)
+                ORDER BY contract_number NULLS LAST, contract_id DESC LIMIT 1
+                """,
+                spec.number,
+                spec.file_name,
+            )
+            values = (
+                vendor_ids[spec.supplier_idx],
+                spec.effective,
+                spec.expiry,
+                str(_REPO_ROOT / "data" / "contracts" / spec.file_name),
+                spec.number,
+                spec.contract_type,
+                spec.subject,
+                spec.terminated_on,
+                ids[spec.parent] if spec.parent else None,
+            )
+            if contract_id is None:
+                contract_id = await conn.fetchval(
+                    """
+                    INSERT INTO supply_chain.contracts
+                        (supplier_id, effective_date, expiry_date, contract_pdf_path,
+                         contract_number, contract_type, subject, terminated_on,
+                         parent_contract_id)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                    RETURNING contract_id
+                    """,
+                    *values,
+                )
+            else:
+                await conn.execute(
+                    """
+                    UPDATE supply_chain.contracts
+                    SET supplier_id = $1, effective_date = $2, expiry_date = $3,
+                        contract_pdf_path = $4, contract_number = $5, contract_type = $6,
+                        subject = $7, terminated_on = $8, parent_contract_id = $9
+                    WHERE contract_id = $10
+                    """,
+                    *values,
+                    contract_id,
+                )
+            ids[spec.number] = contract_id
 
 
 async def main() -> None:
@@ -423,32 +467,8 @@ async def main() -> None:
                     lead,
                 )
 
-        # Step 9: seed contract metadata (text content generated by seed_contracts.py)
-        contracts_dir = _REPO_ROOT / "data" / "contracts"
-        contracts_dir.mkdir(parents=True, exist_ok=True)
-        logger.info("Seeding %d contract records…", len(CONTRACT_DEFS))
-        for i, (sup_idx, eff_date, exp_date) in enumerate(CONTRACT_DEFS):
-            eff_date = datetime.date.fromisoformat(eff_date)
-            exp_date = datetime.date.fromisoformat(exp_date)
-            contract_num = i + 1
-            txt_path = contracts_dir / f"contract_{contract_num:02d}.txt"
-            sup_vid = vendor_ids[sup_idx]
-            exists = await conn.fetchrow(
-                "SELECT 1 FROM supply_chain.contracts WHERE contract_pdf_path = $1",
-                str(txt_path),
-            )
-            if not exists:
-                await conn.execute(
-                    """
-                    INSERT INTO supply_chain.contracts
-                        (supplier_id, effective_date, expiry_date, contract_pdf_path)
-                    VALUES ($1, $2, $3, $4)
-                    """,
-                    sup_vid,
-                    eff_date,
-                    exp_date,
-                    str(txt_path),
-                )
+        # Step 9: seed contract metadata (passages are written by seed_contracts.py)
+        await seed_contract_rows(conn, vendor_ids)
 
         logger.info(
             "✅ Seed complete — vendors=%d, products=%d, arcs=%d, contracts=%d",

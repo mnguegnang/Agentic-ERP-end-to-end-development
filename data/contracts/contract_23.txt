@@ -1,0 +1,118 @@
+SUPPLY AGREEMENT
+================
+Contract No.: SA-023
+Date:         2024-04-01
+Buyer:        Adventure Works Cycles, Inc., 1 Microsoft Way, Redmond, WA 98052, USA
+Supplier:     Nordic Precision AB
+Account:      NOR-PRE-010
+Effective:    2024-04-01
+Expiry:       2029-06-30
+Subject:      carbon fiber forks
+
+RECITALS
+
+WHEREAS, Buyer desires to purchase carbon fiber forks from Supplier;
+WHEREAS, Supplier desires to supply such goods on the terms and conditions set forth herein;
+NOW, THEREFORE, in consideration of the mutual covenants contained herein, the parties agree as follows:
+
+SECTION 1 — DEFINITIONS
+
+1.1  "Agreement" means this Supply Agreement together with all Exhibits attached hereto.
+1.2  "Goods" means carbon fiber forks and all related items listed in Exhibit A — Product Schedule.
+1.3  "Purchase Order" or "PO" means a written order issued by Buyer referencing this Agreement.
+1.4  "Delivery Date" means the date specified in the applicable Purchase Order.
+1.5  "Specifications" means the technical requirements set forth in Exhibit B — Technical Specifications.
+
+SECTION 2 — TERM AND RENEWAL
+
+2.1  Initial Term. This Agreement shall commence on 2024-04-01 and shall continue in full force and effect until 2029-06-30 (the "Initial Term"), unless terminated earlier in accordance with Section 16.
+2.2  Renewal. A party that does not want the yearly automatic renewal shall say so in writing ninety (90) days or more before the current term runs out.
+2.3  Survival. Sections 14 (Limitation of Liability) and 20 (Governing Law) shall survive termination or expiry of this Agreement.
+
+SECTION 3 — PRICING AND VOLUME COMMITMENTS
+
+3.1  Pricing. The prices for Goods shall be as set forth in the Purchase Order, which shall be consistent with Exhibit A. Prices are in United States Dollars (USD) unless otherwise specified.
+3.2  Price Stability. Any annual price increase is limited to two (2) percent and may not take effect during the first year of the Initial Term.
+3.3  Volume Discounts. Supplier grants a rebate of five (5) percent when Buyer orders for more than USD 2,000,000 in a year.
+
+SECTION 4 — PAYMENT TERMS
+
+4.1  Standard Terms. Invoices fall due forty-five (45) days after they are issued, unless Buyer disputes them.
+4.2  Disputes. Buyer may withhold payment of disputed amounts, provided that Buyer notifies Supplier in writing within fifteen (15) business days of receipt of the invoice.
+4.3  Late Payment. If Buyer pays late, Supplier may charge one and one-half (1.5) percent interest for each month of delay.
+4.4  Currency. All invoices shall be denominated and paid in United States Dollars unless mutually agreed in writing.
+
+SECTION 5 — SHIPMENT AND DELIVERY
+
+5.1  Incoterms. Goods shall be delivered CIF (Cost, Insurance and Freight) to Buyer's designated facility.
+5.2  Packing. Supplier shall pack all Goods in a manner suitable for safe transport.
+5.3  Risk of Loss. Risk of loss and title to Goods shall transfer to Buyer in accordance with the applicable Incoterms designation.
+5.4  Shipping Documentation. Each shipment shall be accompanied by a packing slip, certificate of conformance, and, where applicable, a certificate of origin.
+5.5  Partial Shipments. Partial shipments are permissible only with Buyer's prior written consent.
+
+SECTION 10 — QUALITY REQUIREMENTS
+
+10.1  Standards. All Goods shall conform to the Specifications, to all applicable ISO standards (including ISO 9001:2015), and to all applicable laws and regulations.
+10.2  Non-Conforming Goods. Supplier shall immediately notify Buyer upon discovery of any non-conformance in Goods already shipped, including the quantity and the corrective action.
+10.3  Traceability. Supplier shall maintain full batch and lot traceability for all Goods for a minimum of fifteen (15) years from the date of shipment.
+
+SECTION 11 — INSPECTION RIGHTS
+
+11.1  Incoming Inspection. Buyer shall have the right to inspect all Goods within fifteen (15) business days of receipt.
+11.2  On-Site Audits. Buyer may audit Supplier's manufacturing facilities and quality records up to three (3) times per calendar year.
+
+SECTION 12 — NON-CONFORMING GOODS
+
+12.1  Rejection. Buyer may reject Goods that do not conform to the Specifications.
+12.2  Replacement. Rejected Goods shall be replaced within forty-five (45) days at no charge. Buyer may instead ask for a full credit note.
+12.3  Costs. All costs associated with the return, replacement, or disposal of non-conforming Goods shall be borne by Supplier.
+
+SECTION 13 — WARRANTY
+
+13.1  Warranty Period. Supplier shall repair or replace, free of charge, any Good that proves defective within twenty-four (24) months of delivery.
+13.2  Exclusions. The warranty does not cover normal wear or damage caused by improper use.
+
+SECTION 14 — LIMITATION OF LIABILITY
+
+14.1  Exclusion of Consequential Damages. IN NO EVENT SHALL EITHER PARTY BE LIABLE TO THE OTHER FOR ANY INDIRECT, INCIDENTAL, SPECIAL, PUNITIVE, OR CONSEQUENTIAL DAMAGES ARISING OUT OF OR RELATED TO THIS AGREEMENT.
+14.2  Cap on Liability. Neither party is liable for more than the total purchase value of the twelve (12) months preceding the claim.
+14.3  Exceptions. The limitations in Sections 14.1 and 14.2 shall not apply to: (a) breaches of confidentiality; (b) intellectual property infringement; (c) gross negligence or wilful misconduct; or (d) any claims for personal injury or death.
+
+SECTION 16 — TERMINATION
+
+16.1  Termination for Convenience. A party that wishes to leave this Agreement without cause shall give ninety (90) days written notice.
+16.2  Termination for Cause. Either party may terminate this Agreement immediately upon written notice if the other party: (a) commits a material breach and fails to cure it within forty-five (45) days of written notice; (b) becomes insolvent; or (c) engages in fraudulent, corrupt, or illegal activity.
+16.3  Effect of Termination. Upon termination, all outstanding Purchase Orders shall be cancelled, subject to payment for Goods already shipped.
+
+SECTION 18 — FORCE MAJEURE
+
+18.1  Force Majeure. Neither party shall be in breach of this Agreement if performance is prevented or impeded by a Force Majeure Event. Events qualifying as Force Majeure include: acts of nature, war, terrorism, riots, fire, flood, earthquake, governmental action, power outages of more than seventy-two (72) hours, or epidemic/pandemic declared by competent authorities.
+
+18.2  Business Continuity Obligation. The Supplier represents and warrants that it maintains a documented Business Continuity Plan ("BCP") addressing supply chain disruptions. The Supplier shall: (a) provide a copy of its current BCP to the Buyer upon request; (b) notify the Buyer within forty-eight (48) hours of activating its BCP; (c) provide monthly BCP status reports during any active Force Majeure Event; and (d) conduct a post-event review within sixty (60) days of resuming normal operations.
+
+18.3  Supplier's failure to maintain or activate a BCP in accordance with industry standards shall constitute a material breach of this Agreement and shall negate any Force Majeure defence available to the Supplier.
+
+18.4  Audit Right. The Buyer reserves the right to audit the Supplier's BCP compliance annually and during any active Force Majeure Event.
+
+SECTION 20 — GOVERNING LAW AND DISPUTE RESOLUTION
+
+20.1  Governing Law. This Agreement shall be governed by and construed in accordance with the laws of Sweden, without regard to its conflict-of-laws principles.
+20.2  Negotiation. The parties shall first attempt to resolve any dispute through good-faith negotiation between senior representatives within thirty (30) days of written notice of a dispute.
+20.3  Arbitration. If negotiation fails, disputes shall be finally resolved by binding arbitration under the rules of the International Chamber of Commerce (ICC). The arbitration shall take place in Geneva, Switzerland, and shall be conducted in the English language.
+
+EXHIBIT A — PRODUCT SCHEDULE
+See attached Purchase Order schedule, updated quarterly.
+
+EXHIBIT B — TECHNICAL SPECIFICATIONS
+See Supplier Quality Manual v23.0, incorporated herein by reference.
+
+IN WITNESS WHEREOF, the parties have executed this Agreement as of the date first written above.
+
+ADVENTURE WORKS CYCLES, INC.
+By: ______________________________
+Name: Chief Procurement Officer
+
+NORDIC PRECISION AB
+By: ______________________________
+Name: Authorised Signatory
+Date: 2024-04-01

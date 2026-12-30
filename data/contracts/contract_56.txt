@@ -1,0 +1,50 @@
+NON-DISCLOSURE AGREEMENT
+========================
+Contract No.: NDA-012
+Date:         2023-12-01
+Buyer:        Adventure Works Cycles, Inc., 1 Microsoft Way, Redmond, WA 98052, USA
+Supplier:     Canadian Aluminum Corp.
+Account:      CAN-ALU-012
+Effective:    2023-12-01
+Expiry:       2029-12-31
+Subject:      confidential information
+
+SECTION 1 — PURPOSE
+
+1.1  The parties exchange technical and commercial information in order to assess and carry out their supply relationship.
+
+SECTION 2 — CONFIDENTIAL INFORMATION
+
+2.1  "Confidential Information" means drawings, prices, forecasts, samples, and any other non-public information that one party discloses to the other, in any form.
+2.2  Information is not confidential if it is public, was already known to the recipient, or was developed independently.
+
+SECTION 3 — OBLIGATIONS
+
+3.1  The recipient shall use Confidential Information only for the purpose of Section 1 and shall share it only with employees and advisers who need to know it.
+
+SECTION 4 — DURATION OF CONFIDENTIALITY
+
+4.1  Confidential Information shall be protected for five (5) years after it was disclosed.
+
+SECTION 5 — RETURN OF INFORMATION
+
+5.1  On request, the recipient shall return or destroy all Confidential Information within forty-five (45) days and confirm this in writing.
+
+SECTION 6 — TERM AND TERMINATION
+
+6.1  This Agreement starts on 2023-12-01 and ends on 2029-12-31. Either party may end it earlier with sixty (60) days written notice.
+
+SECTION 7 — GOVERNING LAW
+
+7.1  This Agreement shall be governed by the State of Washington, USA.
+
+IN WITNESS WHEREOF, the parties have executed this Agreement as of the date first written above.
+
+ADVENTURE WORKS CYCLES, INC.
+By: ______________________________
+Name: Chief Procurement Officer
+
+CANADIAN ALUMINUM CORP.
+By: ______________________________
+Name: Authorised Signatory
+Date: 2023-12-01

@@ -1,0 +1,34 @@
+AMENDMENT
+=========
+Contract No.: SA-042-A1
+Date:         2026-09-01
+Buyer:        Adventure Works Cycles, Inc., 1 Microsoft Way, Redmond, WA 98052, USA
+Supplier:     TQ-Electronics GmbH
+Account:      TQ-ELEC-001
+Effective:    2026-09-01
+Expiry:       2028-09-30
+Amends:       SA-042
+Subject:      spare parts and repairs
+
+RECITALS
+
+Buyer and Supplier are parties to supply agreement SA-042 dated 2026-07-01 (the "Principal Agreement") and wish to change it as set out below.
+
+SECTION 21 — ADMINISTRATION (AMENDED)
+
+With effect from 2026-09-01: The address for notices to the Buyer is replaced by: Adventure Works Cycles, Inc., Procurement Department, 1 Microsoft Way, Redmond, WA 98052, USA.
+
+SECTION 22 — REMAINING TERMS
+
+All other terms of the Principal Agreement remain unchanged and in full force and effect.
+
+IN WITNESS WHEREOF, the parties have executed this Agreement as of the date first written above.
+
+ADVENTURE WORKS CYCLES, INC.
+By: ______________________________
+Name: Chief Procurement Officer
+
+TQ-ELECTRONICS GMBH
+By: ______________________________
+Name: Authorised Signatory
+Date: 2026-09-01

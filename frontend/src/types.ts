@@ -4,6 +4,9 @@ export interface RagDocument {
   id: number
   supplier_id?: number
   chunk_text: string
+  /** Contract number, supplier, dates and section; absent for older data. */
+  label?: string
+  status?: string
   score?: number
 }
 

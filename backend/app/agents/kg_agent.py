@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Sequence
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -245,7 +246,7 @@ async def _resolve(name: str, limit: int) -> tuple[list[dict], bool]:
 
 async def _traverse(
     seed_element_id: str,
-    relation_path: list[str],
+    relation_path: Sequence[str],
     limit: int = 50,
     max_depth: int = MAX_TRAVERSAL_DEPTH,
 ) -> list[dict]:

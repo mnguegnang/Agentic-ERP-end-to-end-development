@@ -1,0 +1,35 @@
+AMENDMENT
+=========
+Contract No.: SA-030-A1
+Date:         2026-03-01
+Buyer:        Adventure Works Cycles, Inc., 1 Microsoft Way, Redmond, WA 98052, USA
+Supplier:     Pacific Rubber Components
+Account:      PAC-RUB-009
+Effective:    2026-03-01
+Expiry:       2029-06-30
+Amends:       SA-030
+Subject:      all-terrain tires
+
+RECITALS
+
+Buyer and Supplier are parties to supply agreement SA-030 dated 2024-11-01 (the "Principal Agreement") and wish to change it as set out below.
+
+SECTION 14 — LIMITATION OF LIABILITY (AMENDED)
+
+With effect from 2026-03-01, clause 14.2 of contract SA-030 is deleted and replaced by the following text:
+14.2  Cap on Liability. The aggregate liability of either party is limited to the fees paid or payable in the eighteen (18) months before the event that gave rise to the claim.
+
+SECTION 22 — REMAINING TERMS
+
+All other terms of the Principal Agreement remain unchanged and in full force and effect.
+
+IN WITNESS WHEREOF, the parties have executed this Agreement as of the date first written above.
+
+ADVENTURE WORKS CYCLES, INC.
+By: ______________________________
+Name: Chief Procurement Officer
+
+PACIFIC RUBBER COMPONENTS
+By: ______________________________
+Name: Authorised Signatory
+Date: 2026-03-01

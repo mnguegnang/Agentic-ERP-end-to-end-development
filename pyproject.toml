@@ -70,7 +70,7 @@ dev = [
     "pytest-asyncio==0.24.0",
     "httpx==0.28.1",
     "ruff>=0.8.0",
-    "mypy>=1.13.0",
+    "mypy==2.5.0",  # pinned: a new release must not break CI
     "black==26.3.1",
     "bandit[toml]>=1.8.0",
 ]
@@ -120,6 +120,7 @@ ignore = [
 "backend/app/solvers/*" = ["N806"]
 # Seed scripts contain tabular data and contract template strings — E501 is acceptable
 "backend/scripts/*" = ["E501"]
+"backend/app/db/contract_text.py" = ["E501"]
 # Test files: F401 auto-fix would remove stub imports needed for future stages;
 # E501 is acceptable in test data (long LabelledQuery / parametrize strings)
 "backend/tests/*" = ["F401", "E501"]

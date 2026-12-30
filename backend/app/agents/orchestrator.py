@@ -944,6 +944,8 @@ async def synthesize_response(state: AgentState) -> AgentState:
         for number, doc in enumerate(rag_docs, start=1):
             supplier = doc.get("supplier_name")
             label = f"{number}, supplier {supplier}" if supplier else str(number)
+            if doc.get("label"):  # number, type, dates and section, then the status today
+                label = f"{number}. {doc['label']} {doc.get('status', '')}".strip()
             context_parts.append(
                 f"Contract excerpt {label} (relevance={rag_eval}): "
                 + scrub_pii(doc.get("chunk_text", ""))
